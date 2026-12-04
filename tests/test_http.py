@@ -86,6 +86,8 @@ def test_http_tools_and_roundtrip(server):
                 "memory_maintenance",
                 "memory_backfill_vecs",
                 "memory_doctor_facts",
+                "memory_doctor_evidence",
+                "memory_explain_fact",
                 "memory_supersede",
             }, [t.name for t in tools]
             r = await c.call_tool(
@@ -96,6 +98,20 @@ def test_http_tools_and_roundtrip(server):
                 "memory_recall", {"query": "deploy fridays", "k": 3}
             )
             assert "freeze" in str(hits).lower(), hits
+            evidence = await c.call_tool("memory_doctor_evidence", {})
+            assert not evidence.is_error, evidence
+            fact = await c.call_tool(
+                "memory_store",
+                {
+                    "text": "HTTP explanation fact",
+                    "kind": "fact",
+                    "entity": "http",
+                    "key": "explain",
+                },
+            )
+            fact_id = fact.content[0].text
+            explained = await c.call_tool("memory_explain_fact", {"ref_id": fact_id})
+            assert not explained.is_error, explained
 
     asyncio.run(go())
 

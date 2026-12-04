@@ -1,10 +1,14 @@
-# ai-memory plan of record — 2026-10-25 (rev 2, after v0.9.2)
+# ai-memory plan of record — 2026-11-14 (rev 4, after v0.9.4 build)
 
 Working plan for the agreed priorities. Rev 1 covered Track 1 (fact
 conflict/staleness) and Track 2 (procedure farming); both shipped in v0.9 /
-v0.9.1. Rev 2 records what shipped, the v0.9.2 correctness fixes found while
-sanity-checking the MCP, and adds Track 3 (the hook recall path — the part the
-plugin uses on every prompt). Decisions are closed unless reopened in "Deferred".
+v0.9.1. Rev 2 records the v0.9.2 correctness fixes and Track 3 (the hook recall
+path). Rev 3 records v0.9.3 and starts Track 4: measured foundations for
+provenance-aware, conflict-aware memory. Rev 4 records the v0.9.4 build (Track 4
+T4.0–T4.4 implemented, 89 tests) — it is held locally for a one-week test period
+before any push or tag; `v0.9.3` remains the published tag. Track 4 is
+exploratory and incremental; each behavior change requires a measured failure
+mode and a passing fixture.
 
 ## Ground truth verified (supersedes earlier session claims)
 
@@ -13,9 +17,9 @@ plugin uses on every prompt). Decisions are closed unless reopened in "Deferred"
   differs. Same value = reinforce in place (confidence +0.05, uses/merged src).
 - Superseded facts never surface in recall: `_fetch()` (recall.py) filters
   `status='active'` on every path.
-- Cross-key conflicts are the real blind spot: two facts about the same topic
-  with different slug keys stay 'active' forever unless the write path resolves
-  them (T1.2, shipped) — the rest are reported by `doctor facts`.
+- Cross-key semantic neighbors are review candidates, not automatic corrections
+  (T4.4). The original T1.2 write-time auto-supersede shipped, then was disabled
+  after the T4.4 challenge eval found a compatible hard-negative that it replaced.
 - Ollama: NOT installed. Any LLM hook must target llamacpp.service
   (http://127.0.0.1:8082/v1, model gemma4, 0.929-strict extraction champion).
   **No new services allowed.** Regex extraction is the hard path; LLM is opt-in.
@@ -32,8 +36,9 @@ plugin uses on every prompt). Decisions are closed unless reopened in "Deferred"
 
 Track 1 — fact conflict + staleness:
 - [x] T1.1 `doctor facts` read-only audit (`doctor.fact_audit`, CLI + MCP tool).
-- [x] T1.2 Write-time semantic conflict resolution (`store_fact`, vec sim ≥ 0.88,
-      confidence window -0.10, cross-key auto-supersede).
+- [x] T1.2 Original write-time semantic conflict resolution shipped at vec sim
+      ≥ 0.88/confidence window -0.10; cross-key auto-supersede later disabled in
+      T4.4 after measured false-positive evidence.
 - [x] T1.3 Supersede slot hygiene (`_supersede_row` drops facts_fts + vec_facts;
       `backfill_vecs` evicts superseded slots, fills active rows only).
 - [ ] T1.4 Staleness pressure — deferred; recency weight 0.05 is cosmetic.
@@ -120,6 +125,110 @@ Acceptance criteria:
        fires. (Fallback path is the old, already-verified CLI code; still wants a
        deliberate kill test in a live session.)
 5. [x] No new service, no new port, no new secret.
+
+## Track 4 — provenance and evidence relationships (exploratory, incremental)
+
+Goal: move from source IDs embedded in fact rows toward inspectable,
+versioned evidence relationships, without turning semantic similarity into
+automatic truth and without retaining raw episodes indefinitely.
+
+### T4.0 Baseline (measured before behavior changes)
+
+- [x] Hash full suite: **69 passed** before Track 4 changes.
+- [x] ST retrieval fixture: **11/11 at recall@3** before Track 4 changes.
+- [x] Production snapshot, read-only: 117 episodes, 107 facts (101 active, 6
+      superseded), 72 procedures; `doctor facts` found 0 cross-key pairs at
+      sim ≥ 0.85, 0 same-key dupes, 0 dead FTS/vec slots, and 0 missing active
+      vectors. This is a snapshot, not proof that no semantic conflicts exist.
+- [x] Provenance snapshot: 18/107 facts had `source_episodes` (19 source IDs);
+      all 19 resolved to active episodes. `source_episodes` currently means
+      provenance only—not that a source supports or contradicts the fact.
+- [x] Database file was 5,668,864 bytes at measurement. WAL size is transient;
+      future growth comparisons must use a consistent checkpoint/measurement
+      procedure and include sidecars where applicable.
+- [x] Added read-only `doctor evidence` audit for linked/unlinked facts, active,
+      trashed, missing and cross-namespace episode references, and malformed
+      source lists. No write-path, recall, or vacuum behavior changed.
+- [x] Full suite after T4.0 addition: **72 passed** with both `hash` and `st`.
+- [x] CLI, MCP stdio, and HTTP paths exercised; production audit remained
+      read-only and reported 18/107 facts with provenance, 19 active source
+      references, 0 missing, 0 trashed, 0 cross-namespace, 0 malformed.
+
+### Sequence and gates
+
+1. **T4.1 Lifecycle invariants and measurements** — [x] implemented.
+   Soft-delete retains source IDs in the 30-day restore window; restore makes
+   them active again. Episode vacuum and permanent trash purge remove source IDs
+   from active and trashed fact snapshots. Export writes only references to
+   active same-namespace episodes without mutating the live DB; import prunes
+   unresolved or cross-namespace IDs from imported facts. Malformed source lists
+   remain visible to `doctor evidence`. Tests cover these cases.
+- [x] T4.1 full suite: **78 passed** with both `hash` and `st`.
+2. **T4.2 Typed evidence links** — [x] implemented.
+   Added normalized `fact_evidence` and `fact_relations` tables with explicit
+   relation types, context, assertion source, timestamp, namespace, and endpoint
+   indexes. Migration v1 backfills `source_episodes` only as `derived_from` and
+   `superseded_by` as directed new→old `supersedes`; v2 adds/backfills namespace
+   for existing v1 edge tables. Legacy columns remain. Store paths dual-write
+   provenance/supersession edges; owner supersede rejects cross-namespace facts.
+   Lifecycle cleanup, export/import filtering, and `doctor evidence` cover typed
+   endpoints. No confidence scores, evaluator judgments, or default-recall
+   traversal yet.
+   Production-copy gate: 119 episodes, 109 facts, and 72 procedures unchanged;
+   vector counts unchanged; expected/actual backfill both 19 `derived_from` and
+   8 `supersedes` edges; migration versions `[1, 2]`; zero missing endpoints;
+   SQLite integrity check `ok`.
+   Gate: migration idempotence, legacy import, namespace/lifecycle handling,
+   and fixtures pass under both embedders.
+- [x] T4.2 full suite: **86 passed** with both `hash` and `st`.
+- [x] v2 deployed after online-copy validation; MCP reconnected. Live audit:
+      migration versions `[1, 2]`, 19 typed provenance edges, 8 supersession
+      edges, 0 missing endpoints, 0 cross-namespace edges; SQLite integrity `ok`.
+3. **T4.3 Explain and reverse traversal** — [x] implemented.
+   Added SDK/CLI/MCP `explain_fact`: namespace-scoped, one-hop evidence and
+   version links in both directions, preserving relation/context/asserted_by.
+   Per-section limit is 1–25 (default 5); large text/value fields are clipped
+   and flagged. Soft-deleted endpoints stay hidden; retained superseded facts
+   remain explainable. Evaluator disagreement stays visible; no winner is
+   selected. Default recall is unchanged. Gate: seeded support/counterexample,
+   version-direction, namespace, soft-delete, truncation, CLI/MCP/HTTP, and
+   existing recall fixtures pass.
+   Full suite after T4.3: **89 passed** with both `hash` and `st`.
+4. **T4.4 Conflict-aware consolidation** — [x] measured and policy made
+    conservative. Added hand-labeled challenge fixture and replay harness; see
+    `scripts/conflict_eval.py` and `docs/measurements/cross-key-supersede.md`.
+    The ST challenge set found 1 false supersede among 7 coexist cases and missed
+    all 3 explicit cross-key revisions at the old 0.88 threshold. The threshold
+    sweep has no good operating point: lowering it recovers revisions but sharply
+    increases false supersedes. At the diagnostic threshold 0.85, candidate
+    review had 2/3 positive recall and 2/7 false candidates. Cross-key writes now
+    preserve both facts; `doctor facts` reports candidates and `supersede` is the
+    owner verdict. Same-key corrections remain automatic. Hash fallback found
+    none of the positive candidates. The 10-case synthetic challenge set is a
+    safety fixture, not a population estimate; expand it with reviewed real
+    examples before claiming general precision/recall. After reload, production
+    `doctor facts` still found 0 active candidates at sim ≥ 0.85. Full suite:
+    **89 passed** with both `hash` and `st`.
+5. **T4.5 Evidence assessments and competing hypotheses** — only after typed
+   links work, represent classification confidence separately from evidence
+   weight, preserve evaluator disagreement and context, and defer unresolved
+   claims rather than forcing consensus.
+6. **T4.6 Generalization evaluation** — test held-out unfamiliar scenarios
+   with isolated memory-on/off runs. Improvement means better outcomes and
+   calibrated uncertainty on novel cases, not merely greater consistency with
+   stored rules.
+
+### Retention constraint
+
+Vacuum remains necessary to bound database growth. Track 4 does not make raw
+episodes append-only forever. Every relationship feature must define how it
+behaves when source data is soft-deleted, restored, permanently forgotten, or
+vacuumed. Retention should be bounded and measured; `forget` remains
+authoritative. Soft-delete preserves links during the restore window; restore
+reactivates them. Permanent purge and age-based episode vacuum remove links from
+both active facts and restorable fact snapshots. Export omits links to trashed
+or cross-namespace episodes; import prunes unresolved links. Do not retain a
+source episode solely to keep a graph edge alive.
 
 ## Deferred (decided, not now)
 

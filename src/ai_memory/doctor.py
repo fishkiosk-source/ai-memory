@@ -5,6 +5,8 @@ runners: same FactSet must audit identically under hash vs ST.
 """
 
 from __future__ import annotations
+
+import json
 import sqlite3
 
 from .embeddings import cosine
@@ -27,10 +29,10 @@ def fact_audit(
 ) -> dict:
     """Audit facts. Returns conflicts, dead slots, summary counts.
 
-    conflicts: pairs of active facts, same entity+ns, semantic sim >=
-    sim_threshold, different key. Cross-key collisions are the blind spot;
-    same-key actives shouldn't exist at all (write path guarantees one per key)
-    and get reported as `same_key_dupes` if they do.
+    conflicts: candidate pairs of active facts, same entity+ns, semantic sim >=
+    sim_threshold, different key. Similarity is a review signal, not proof of a
+    contradiction. Same-key actives should not exist (the write path enforces
+    one per key) and get reported as `same_key_dupes` if they do.
     """
     active: list[dict] = []
     superseded_rows: list[dict] = []
@@ -162,3 +164,177 @@ def audit_report(a: dict) -> str:
             f"  missing vec rows: {len(a['missing_vec_rows'])} — run backfill-vecs"
         )
     return "\n".join(lines)
+
+
+def evidence_audit(con: sqlite3.Connection, namespace: str | None = None) -> dict:
+    """Audit current fact -> source-episode references without mutating data.
+
+    ``source_episodes`` records provenance only; it does not assert that an
+    episode supports or contradicts a fact. Soft-deleted episodes in ``trash``
+    are reported separately so the restore window is not mistaken for data loss.
+    """
+    facts = con.execute(
+        "SELECT id, ns, source_episodes FROM facts ORDER BY id"
+    ).fetchall()
+    episodes = {
+        r["id"]: (r["ns"] or "default")
+        for r in con.execute("SELECT id, ns FROM episodes").fetchall()
+    }
+    fact_namespaces = {
+        r["id"]: (r["ns"] or "default")
+        for r in con.execute("SELECT id, ns FROM facts").fetchall()
+    }
+    trashed_episodes: dict[str, str] = {}
+    trashed_facts: dict[str, str] = {}
+    has_trash = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trash'"
+    ).fetchone()
+    if has_trash:
+        for row in con.execute("SELECT id, tbl, row FROM trash"):
+            try:
+                trashed_row = json.loads(row["row"] or "{}")
+                if not isinstance(trashed_row, dict):
+                    continue
+                if row["tbl"] == "episodes":
+                    trashed_episodes[row["id"]] = trashed_row.get("ns") or "default"
+                elif row["tbl"] == "facts":
+                    trashed_facts[row["id"]] = trashed_row.get("ns") or "default"
+            except (AttributeError, TypeError, ValueError):
+                # The ID still exists in trash even if its payload is malformed.
+                if row["tbl"] == "episodes":
+                    trashed_episodes[row["id"]] = "default"
+                elif row["tbl"] == "facts":
+                    trashed_facts[row["id"]] = "default"
+
+    selected = [
+        row
+        for row in facts
+        if namespace is None or (row["ns"] or "default") == namespace
+    ]
+    facts_with_sources = 0
+    facts_without_sources = 0
+    source_links = 0
+    active_episode_refs = 0
+    trashed_episode_refs = 0
+    missing_episode_refs = 0
+    cross_namespace_episode_refs = 0
+    malformed_source_lists = 0
+
+    for row in selected:
+        try:
+            refs = json.loads(row["source_episodes"] or "[]")
+        except (TypeError, ValueError):
+            malformed_source_lists += 1
+            continue
+        if not isinstance(refs, list):
+            malformed_source_lists += 1
+            continue
+        valid_refs = [ref for ref in refs if isinstance(ref, str) and ref]
+        well_formed = len(valid_refs) == len(refs) and len(set(valid_refs)) == len(
+            valid_refs
+        )
+        if not well_formed:
+            malformed_source_lists += 1
+        refs = list(dict.fromkeys(valid_refs))
+        if refs:
+            facts_with_sources += 1
+        elif well_formed:
+            facts_without_sources += 1
+        source_links += len(refs)
+        fact_ns = row["ns"] or "default"
+        for ref in refs:
+            if ref in episodes:
+                active_episode_refs += 1
+                if episodes[ref] != fact_ns:
+                    cross_namespace_episode_refs += 1
+            elif ref in trashed_episodes:
+                trashed_episode_refs += 1
+                if trashed_episodes[ref] != fact_ns:
+                    cross_namespace_episode_refs += 1
+            else:
+                missing_episode_refs += 1
+
+    typed_evidence_edges = 0
+    typed_fact_relations = 0
+    missing_typed_endpoints = 0
+    trashed_typed_edges = 0
+    cross_namespace_typed_edges = 0
+    for edge in con.execute("SELECT fact_id, episode_id, ns FROM fact_evidence"):
+        # Namespace is stored on the edge so orphan links remain attributable.
+        if namespace is not None and edge["ns"] != namespace:
+            continue
+        typed_evidence_edges += 1
+        fact_ns = fact_namespaces.get(edge["fact_id"])
+        fact_is_trashed = fact_ns is None and edge["fact_id"] in trashed_facts
+        if fact_is_trashed:
+            fact_ns = trashed_facts[edge["fact_id"]]
+        episode_ns = episodes.get(edge["episode_id"])
+        episode_is_trashed = (
+            episode_ns is None and edge["episode_id"] in trashed_episodes
+        )
+        if episode_is_trashed:
+            episode_ns = trashed_episodes[edge["episode_id"]]
+        if fact_ns is None or episode_ns is None:
+            missing_typed_endpoints += 1
+        else:
+            if fact_ns != episode_ns or edge["ns"] != fact_ns:
+                cross_namespace_typed_edges += 1
+            if fact_is_trashed or episode_is_trashed:
+                trashed_typed_edges += 1
+
+    for edge in con.execute("SELECT src_fact_id, dst_fact_id, ns FROM fact_relations"):
+        if namespace is not None and edge["ns"] != namespace:
+            continue
+        typed_fact_relations += 1
+        src_ns = fact_namespaces.get(edge["src_fact_id"])
+        src_is_trashed = src_ns is None and edge["src_fact_id"] in trashed_facts
+        if src_is_trashed:
+            src_ns = trashed_facts[edge["src_fact_id"]]
+        dst_ns = fact_namespaces.get(edge["dst_fact_id"])
+        dst_is_trashed = dst_ns is None and edge["dst_fact_id"] in trashed_facts
+        if dst_is_trashed:
+            dst_ns = trashed_facts[edge["dst_fact_id"]]
+        if src_ns is None or dst_ns is None:
+            missing_typed_endpoints += 1
+        else:
+            if src_ns != dst_ns or edge["ns"] != src_ns:
+                cross_namespace_typed_edges += 1
+            if src_is_trashed or dst_is_trashed:
+                trashed_typed_edges += 1
+
+    return {
+        "namespace": namespace or "all",
+        "facts": len(selected),
+        "facts_with_sources": facts_with_sources,
+        "facts_without_sources": facts_without_sources,
+        "source_links": source_links,
+        "active_episode_refs": active_episode_refs,
+        "trashed_episode_refs": trashed_episode_refs,
+        "missing_episode_refs": missing_episode_refs,
+        "cross_namespace_episode_refs": cross_namespace_episode_refs,
+        "malformed_source_lists": malformed_source_lists,
+        "typed_evidence_edges": typed_evidence_edges,
+        "typed_fact_relations": typed_fact_relations,
+        "missing_typed_endpoints": missing_typed_endpoints,
+        "trashed_typed_edges": trashed_typed_edges,
+        "cross_namespace_typed_edges": cross_namespace_typed_edges,
+    }
+
+
+def evidence_audit_report(a: dict) -> str:
+    """Human-readable summary for ``evidence_audit``."""
+    return (
+        f"evidence audit [{a['namespace']}]: facts={a['facts']} "
+        f"with_sources={a['facts_with_sources']} "
+        f"without_sources={a['facts_without_sources']} links={a['source_links']} "
+        f"active_refs={a['active_episode_refs']} "
+        f"trashed_refs={a['trashed_episode_refs']} "
+        f"missing_refs={a['missing_episode_refs']} "
+        f"cross_namespace_refs={a['cross_namespace_episode_refs']} "
+        f"malformed_lists={a['malformed_source_lists']} "
+        f"typed_evidence={a['typed_evidence_edges']} "
+        f"fact_relations={a['typed_fact_relations']} "
+        f"missing_edge_endpoints={a['missing_typed_endpoints']} "
+        f"trashed_edges={a['trashed_typed_edges']} "
+        f"cross_namespace_edges={a['cross_namespace_typed_edges']}"
+    )

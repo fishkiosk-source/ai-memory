@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import argparse
+import json
 import os
 
 from .config import Config
@@ -91,6 +92,19 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("stats", help="print counts")
 
+    p = sub.add_parser(
+        "explain", help="show a fact and its linked evidence/version history"
+    )
+    p.add_argument("ref_id")
+    p.add_argument(
+        "--limit",
+        type=int,
+        choices=range(1, 26),
+        default=5,
+        help="per-section cap (1-25)",
+    )
+    p.add_argument("--namespace", default=None)
+
     p = sub.add_parser("doctor", help="read-only diagnostics")
     sub_doc = p.add_subparsers(dest="doctor_cmd", required=True)
     p_doc = sub_doc.add_parser(
@@ -98,6 +112,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_doc.add_argument("--namespace", default=None)
     p_doc.add_argument("--sim", type=float, default=0.85)
+    p_evidence = sub_doc.add_parser(
+        "evidence", help="fact source-episode provenance integrity"
+    )
+    p_evidence.add_argument("--namespace", default=None)
 
     p = sub.add_parser("supersede", help="mark old fact superseded by new fact id")
     p.add_argument("--old", required=True)
@@ -148,6 +166,13 @@ def main(argv: list[str] | None = None) -> int:
         print(m.temporal(hours=args.hours))
     elif args.cmd == "stats":
         print(m.stats())
+    elif args.cmd == "explain":
+        result = m.explain_fact(args.ref_id, limit=args.limit, namespace=args.namespace)
+        if result is None:
+            raise SystemExit(
+                f"fact {args.ref_id!r} not found in the selected namespace"
+            )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.cmd == "doctor" and args.doctor_cmd == "facts":
         from .doctor import audit_report
 
@@ -156,6 +181,10 @@ def main(argv: list[str] | None = None) -> int:
                 m.doctor_facts(namespace=args.namespace, sim_threshold=args.sim)
             )
         )
+    elif args.cmd == "doctor" and args.doctor_cmd == "evidence":
+        from .doctor import evidence_audit_report
+
+        print(evidence_audit_report(m.doctor_evidence(namespace=args.namespace)))
     elif args.cmd == "supersede":
         print(m.supersede_fact(args.old, args.new))
     elif args.cmd == "backfill-vecs":

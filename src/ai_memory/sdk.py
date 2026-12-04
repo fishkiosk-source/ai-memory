@@ -426,14 +426,36 @@ class Memory:
                 sim_threshold=sim_threshold,
             )
 
+    def doctor_evidence(self, namespace: str | None = None) -> dict:
+        """Read-only audit of fact source-episode provenance references."""
+        from .doctor import evidence_audit
+
+        with self._lock:
+            return evidence_audit(self.con, namespace=namespace)
+
+    def explain_fact(
+        self, ref_id: str, limit: int = 5, namespace: str | None = None
+    ) -> dict | None:
+        """Explain a fact via bounded evidence and version links."""
+        from .explain import explain_fact
+
+        with self._lock:
+            return explain_fact(
+                self.con,
+                ref_id,
+                namespace=namespace or self.namespace,
+                limit=limit,
+            )
+
     def supersede_fact(self, old_ref_id: str, new_ref_id: str) -> dict:
         """Owner verdict: mark old fact superseded by new, drop dead slots."""
         with self._lock:
             from .store import _is_active, _supersede_row
 
+            rows = {}
             for rtid in (old_ref_id, new_ref_id):
                 r = self.con.execute(
-                    "SELECT id,status FROM facts WHERE id=?", (rtid,)
+                    "SELECT id,status,ns FROM facts WHERE id=?", (rtid,)
                 ).fetchone()
                 if r is None:
                     raise ValueError(f"fact {rtid} not found")
@@ -441,8 +463,15 @@ class Memory:
                     raise ValueError(f"fact {rtid} already not active")
                 if rtid == new_ref_id and not _is_active(r["status"]):
                     raise ValueError(f"replacement {rtid} must be active")
+                rows[rtid] = r
             if old_ref_id == new_ref_id:
                 raise ValueError("cannot supersede a fact with itself")
+            if (rows[old_ref_id]["ns"] or "default") != (
+                rows[new_ref_id]["ns"] or "default"
+            ):
+                raise ValueError(
+                    "facts in different namespaces cannot supersede each other"
+                )
             _supersede_row(self.con, old_ref_id, new_ref_id)
             self.con.commit()
             return {"superseded": old_ref_id, "by": new_ref_id}

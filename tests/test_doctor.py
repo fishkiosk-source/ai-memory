@@ -7,6 +7,7 @@ sys.path.insert(0, "src")
 from ai_memory import db as DB
 from ai_memory import doctor
 from ai_memory import store as S
+from ai_memory import trash as T
 from ai_memory.embeddings import HashEmbedder
 
 
@@ -137,3 +138,76 @@ def test_doctor_clean_db_no_conflicts(tmp_path):
     out = doctor.fact_audit(con, embed_fn=emb.embed)
     assert out["conflicts"] == []
     assert out["same_key_dupes"] == []
+
+
+def test_evidence_audit_distinguishes_active_trashed_missing_and_cross_namespace(
+    tmp_path,
+):
+    con, _ = _setup(tmp_path)
+    active_id = S.store_episode(con, "active evidence", namespace="one")
+    cross_ns_id = S.store_episode(con, "other namespace evidence", namespace="two")
+    trashed_id = S.store_episode(con, "trashed evidence", namespace="one")
+    trashed_row = con.execute(
+        "SELECT * FROM episodes WHERE id=?", (trashed_id,)
+    ).fetchone()
+    T.stash(con, "episodes", trashed_row)
+    con.execute("DELETE FROM episodes WHERE id=?", (trashed_row["id"],))
+
+    S.store_fact(
+        con,
+        "project",
+        "linked",
+        "claim with source references",
+        source_episodes=[active_id, cross_ns_id, trashed_row["id"], "missing-episode"],
+        namespace="one",
+    )
+    S.store_fact(con, "project", "unlinked", "claim without sources", namespace="one")
+    con.commit()
+
+    out = doctor.evidence_audit(con, namespace="one")
+    assert out == {
+        "namespace": "one",
+        "facts": 2,
+        "facts_with_sources": 1,
+        "facts_without_sources": 1,
+        "source_links": 4,
+        "active_episode_refs": 2,
+        "trashed_episode_refs": 1,
+        "missing_episode_refs": 1,
+        "cross_namespace_episode_refs": 1,
+        "malformed_source_lists": 0,
+        "typed_evidence_edges": 2,
+        "typed_fact_relations": 0,
+        "missing_typed_endpoints": 0,
+        "trashed_typed_edges": 1,
+        "cross_namespace_typed_edges": 0,
+    }
+
+
+def test_evidence_audit_reports_malformed_source_lists(tmp_path):
+    con, _ = _setup(tmp_path)
+    fact_id = S.store_fact(con, "project", "broken", "bad source list")
+    con.execute("UPDATE facts SET source_episodes='not-json' WHERE id=?", (fact_id,))
+    con.commit()
+
+    out = doctor.evidence_audit(con)
+    assert out["malformed_source_lists"] == 1
+    assert out["facts_without_sources"] == 0
+    assert "malformed_lists=1" in doctor.evidence_audit_report(out)
+
+
+def test_evidence_audit_flags_invalid_source_ids(tmp_path):
+    con, _ = _setup(tmp_path)
+    fact_id = S.store_fact(con, "project", "broken", "bad source list")
+    con.execute(
+        "UPDATE facts SET source_episodes='[17, \"episode-id\"]' WHERE id=?",
+        (fact_id,),
+    )
+    con.commit()
+
+    out = doctor.evidence_audit(con)
+    assert out["facts_with_sources"] == 1
+    assert out["facts_without_sources"] == 0
+    assert out["source_links"] == 1
+    assert out["missing_episode_refs"] == 1
+    assert out["malformed_source_lists"] == 1

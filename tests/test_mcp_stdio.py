@@ -122,7 +122,13 @@ def client(tmp_path):
 def test_initialize_and_tool_list(client):
     res = client.call("tools/list")
     names = {t["name"] for t in res["result"]["tools"]}
-    assert {"memory_store", "memory_recall", "memory_stats"} <= names
+    assert {
+        "memory_store",
+        "memory_recall",
+        "memory_stats",
+        "memory_doctor_evidence",
+        "memory_explain_fact",
+    } <= names
 
 
 def test_store_then_recall_roundtrip(client):
@@ -145,6 +151,26 @@ def test_store_then_recall_roundtrip(client):
 
     stats = client.tool("memory_stats", {})
     assert stats["vec_episodes"] >= 1, stats
+
+    fact_id = client.tool(
+        "memory_store",
+        {
+            "text": "claim without an episode source",
+            "kind": "fact",
+            "entity": "test",
+            "key": "provenance",
+            "namespace": "t3",
+        },
+    )
+    explained = client.tool(
+        "memory_explain_fact", {"ref_id": fact_id, "namespace": "t3"}
+    )
+    assert explained["fact"]["id"] == fact_id
+    assert explained["evidence"] == []
+    evidence = client.tool("memory_doctor_evidence", {"namespace": "t3"})
+    assert evidence["facts"] == 1
+    assert evidence["facts_without_sources"] == 1
+    assert evidence["missing_episode_refs"] == 0
 
 
 def test_namespace_isolation(client):

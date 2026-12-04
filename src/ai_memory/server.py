@@ -116,6 +116,18 @@ try:
         return mem.doctor_facts(namespace=namespace, sim_threshold=sim_threshold)
 
     @mcp.tool()
+    def memory_doctor_evidence(namespace: str | None = None) -> dict:
+        """Audit source provenance and typed edge endpoints; source isn't a support verdict."""
+        return mem.doctor_evidence(namespace=namespace)
+
+    @mcp.tool()
+    def memory_explain_fact(
+        ref_id: str, limit: int = 5, namespace: str | None = None
+    ) -> dict | None:
+        """Explain a fact with bounded linked episodes and neighboring fact versions."""
+        return mem.explain_fact(ref_id, limit=limit, namespace=namespace)
+
+    @mcp.tool()
     def memory_supersede(old_ref_id: str, new_ref_id: str) -> dict:
         """Mark old active fact superseded by new active fact (drops old index slots). Returns verdict."""
         return mem.supersede_fact(old_ref_id, new_ref_id)

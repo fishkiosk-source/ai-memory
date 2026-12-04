@@ -313,7 +313,14 @@ def consolidate(con: sqlite3.Connection, limit: int = 50) -> dict:
 def vacuum_old(
     con: sqlite3.Connection, min_importance: float = 0.05, older_than_days: int = 90
 ) -> int:
+    from . import store as S
+
     cutoff = time.time() - older_than_days * 86400
+    doomed = con.execute(
+        "SELECT id FROM episodes WHERE importance<? AND ts<? AND processed=1",
+        (min_importance, cutoff),
+    ).fetchall()
+    S.remove_episode_sources(con, {row["id"] for row in doomed})
     cur = con.execute(
         "DELETE FROM episodes WHERE importance<? AND ts<? AND processed=1",
         (min_importance, cutoff),

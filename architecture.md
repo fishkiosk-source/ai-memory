@@ -23,6 +23,7 @@ Non-goals v0.1: cloud sync, multi-user auth, perfect recall. Goals: **single `me
 | Working memory (PFC) | Rolling context window | `working` (RAM + SQLite) | session | recency only |
 | Hippocampus | Episodic log | `episodes` append-only | months, decayed | time + similarity |
 | Neocortex | Semantic facts | `facts` (entity/key/value + vec + FTS) | years | hybrid search |
+| Evidence links | Claim provenance / version relation | `fact_evidence`, `fact_relations` | follows endpoint retention | bounded explanation traversal |
 | Striatum | Procedural skills | `procedures` (trigger→steps) | years, reinforced | trigger match |
 | Amygdala | Salience scorer | `importance 0-1` on every row | — | rerank boost |
 | PFC reflection (sleep) | Consolidator worker | background job | periodic | dedupe, distill, forget |
@@ -102,6 +103,26 @@ episodes_fts(text, entity) / facts_fts(entity, key, value)
 vec_episodes(rowid, embedding float[384]) / vec_facts(...)
 ```
 
+Track 4 adds two normalized, indexed relationship tables:
+
+```sql
+fact_evidence(fact_id, episode_id, relation, context, asserted_by, created_at, ns)
+fact_relations(src_fact_id, dst_fact_id, relation, context, asserted_by, created_at, ns)
+```
+
+`fact_evidence.relation` is `derived_from`, `supports`, or `contradicts`;
+`fact_relations.relation` is `supersedes`, `contradicts`, or `derived_from`.
+The legacy `facts.source_episodes` and `facts.superseded_by` fields remain for
+compatibility. Existing source IDs migrate only to `derived_from`, never to
+`supports`; supersession edges point from the newer fact to the older version.
+Only provenance and supersession edges are currently written automatically.
+Support/contradiction assessment, confidence, and traversal are later work.
+
+These relationship tables intentionally do not use foreign-key cascades:
+soft-deleted endpoints must retain links through the restore window. Restore
+keeps those links; permanent purge and age-based vacuum explicitly remove edges
+to deleted endpoints. `doctor evidence` audits unresolved and trashed endpoints.
+
 IDs: `mem_<ulid-ish>` via `time + random`. Timestamps: unix float UTC.
 
 ## 5. Storage Choice: Why SQLite + sqlite-vec + FTS5
@@ -151,14 +172,12 @@ freq = log1p(access_count)/log1p(20), capped at 1 (saturates ~20 accesses)
      first/then chains, how-tos, fix-X-with-Y, gotcha→action, follow-ups,
      command/shell sequences; deduped by trigger+steps head, capped.
 3. merge: same `(entity,key)` + same value → reinforce confidence in place; same `(entity,key)` + new value → old fact marked `superseded`, new fact inserted as `active` (fact invalidation on correction)
-4. semantic conflict policy (v0.9.1, write path in `store.py`):
-   - same key superseded → old row's `facts_fts` + `vec_facts` slots dropped
-     immediately (no dead candidates in the recall budget)
-   - cross-key collision: nearest active fact (same entity+ns, different key)
-     via `vec_facts` search. sim ≥ 0.88 AND new confidence ≥ old − 0.10 →
-     auto-supersede (new wins, old kept as superseded audit row). No vec or
-     weaker confidence → both stay active; sim ≥ 0.85 pairs are reported by
-     `doctor facts` for human verdict (`supersede` CLI/MCP tool).
+ 4. conflict handling (revised in T4.4):
+    - same key superseded → old row's `facts_fts` + `vec_facts` slots dropped
+      immediately (no dead candidates in the recall budget)
+    - cross-key semantic neighbors remain active; `doctor facts` reports
+      candidates, and only an explicit owner verdict supersedes one. Similarity
+      is not a contradiction classifier.
 5. procedures: near-duplicate semantically (sim ≥ 0.90) → merge into existing
    row (steps refreshed, `uses += 1`), exact-trigger match unconditionally
 6. mark processed, decay: `importance *= 0.99` per run if never recalled
@@ -180,8 +199,40 @@ in the table as audit trail, invisible to recall (`_fetch` filters
 - `missing_vec_rows`: active rows lacking vectors (fix via `backfill-vecs`)
 
 Verdict tool: `sdk.supersede_fact(old, new)` / CLI `ai-memory supersede
---old X --new Y` / MCP `memory_supersede`. Trainer-visible thresholds live in
-`store.py` (`SEMANTIC_SUPERSEDE_SIM`, `SEMANTIC_CONF_WINDOW`, `PROC_MERGE_SIM`).
+--old X --new Y` / MCP `memory_supersede`. Procedure dedupe still uses
+`PROC_MERGE_SIM` in `store.py`; `doctor facts` has a separate diagnostic
+similarity threshold and never mutates.
+
+## 7c. Provenance/evidence audit (read-only, T4.0/T4.2)
+
+`facts.source_episodes` currently stores episode IDs as JSON. These IDs record
+where a fact came from; they do **not** assert that the episode supports or
+contradicts the fact. `doctor evidence` reports facts with and without source
+IDs, plus active, trashed, missing, cross-namespace, and malformed references.
+It also reports typed evidence/fact-relation counts, missing endpoints, and
+trashed/cross-namespace edges. It is diagnostic only: it does not repair
+references or change retention.
+
+`derived_from` provenance and `supersedes` version links are now backfilled and
+maintained. `supports` and `contradicts` are representable but not inferred;
+bounded explanation traversal is available via `explain_fact`. Current source-link lifecycle:
+soft-delete retains references during the
+restore window; restore reactivates them. Permanent trash purge and age-based
+episode vacuum remove the IDs from active and restorable fact rows. Export
+filters to active, same-namespace sources without changing the live DB; import
+prunes unresolved or cross-namespace references. Vacuum remains necessary to
+bound database growth; graph links must not make raw episodes permanent, and
+`forget` remains authoritative.
+
+## 7d. Fact explanation (bounded, T4.3)
+
+`explain_fact(id, namespace, limit)` returns the retained fact, directly linked
+episode evidence, and directly adjacent fact versions. It reads both incoming
+and outgoing fact-relation edges, preserving relation context and assertion
+source; it does not collapse competing support/contradiction edges into a
+winner. Each result section is capped at 25 items, with long episode/fact text
+clipped and explicitly flagged. Soft-deleted endpoints are hidden; superseded
+fact versions remain explainable while retained. Default recall is unchanged.
 
 ## 8. Pluggability (MCP-first)
 

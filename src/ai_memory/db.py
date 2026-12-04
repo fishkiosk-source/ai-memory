@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import sqlite3
+import time
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -21,6 +22,23 @@ CREATE TABLE IF NOT EXISTS access_log(
   ref_id TEXT, store TEXT, accessed_at REAL);
 CREATE INDEX IF NOT EXISTS idx_access_ref ON access_log(ref_id, accessed_at);
 CREATE INDEX IF NOT EXISTS idx_access_ts ON access_log(accessed_at);
+CREATE TABLE IF NOT EXISTS fact_evidence(
+  fact_id TEXT NOT NULL, episode_id TEXT NOT NULL,
+  relation TEXT NOT NULL CHECK(relation IN ('derived_from','supports','contradicts')),
+  context TEXT NOT NULL DEFAULT '', asserted_by TEXT NOT NULL DEFAULT 'system',
+  created_at REAL NOT NULL, ns TEXT NOT NULL DEFAULT 'default',
+  PRIMARY KEY(fact_id, episode_id, relation, context));
+CREATE INDEX IF NOT EXISTS idx_fact_evidence_episode ON fact_evidence(episode_id);
+CREATE TABLE IF NOT EXISTS fact_relations(
+  src_fact_id TEXT NOT NULL, dst_fact_id TEXT NOT NULL,
+  relation TEXT NOT NULL CHECK(relation IN ('supersedes','contradicts','derived_from')),
+  context TEXT NOT NULL DEFAULT '', asserted_by TEXT NOT NULL DEFAULT 'system',
+  created_at REAL NOT NULL, ns TEXT NOT NULL DEFAULT 'default',
+  PRIMARY KEY(src_fact_id, dst_fact_id, relation, context),
+  CHECK(src_fact_id != dst_fact_id));
+CREATE INDEX IF NOT EXISTS idx_fact_relations_dst ON fact_relations(dst_fact_id);
+CREATE TABLE IF NOT EXISTS schema_migrations(
+  version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(id UNINDEXED, text);
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(id UNINDEXED, entity, key, value);
 CREATE INDEX IF NOT EXISTS idx_ep_ts ON episodes(ts);
@@ -35,7 +53,8 @@ _STATE: dict[int, dict] = {}
 
 def _migrate(con: sqlite3.Connection) -> None:
     """Add ns columns to pre-v0.4 databases; NULL/""/missing -> 'default'.
-    Add fact status/superseded_by columns for v0.8.5 invalidation."""
+    Add fact status/superseded_by columns and versioned relationship migrations."""
+    con.execute("BEGIN IMMEDIATE")
     for tbl in ("episodes", "facts", "procedures", "working"):
         cols = [r["name"] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()]
         if "ns" not in cols:
@@ -47,11 +66,45 @@ def _migrate(con: sqlite3.Connection) -> None:
     if "superseded_by" not in fact_cols:
         con.execute("ALTER TABLE facts ADD COLUMN superseded_by TEXT")
     con.execute("UPDATE facts SET status='active' WHERE status IS NULL")
+    for tbl in ("fact_evidence", "fact_relations"):
+        cols = [r["name"] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()]
+        if "ns" not in cols:
+            con.execute(
+                f"ALTER TABLE {tbl} ADD COLUMN ns TEXT NOT NULL DEFAULT 'default'"
+            )
     for idx, tbl in (("idx_ep_ns", "episodes"), ("idx_facts_ns", "facts")):
         try:
             con.execute(f"CREATE INDEX IF NOT EXISTS {idx} ON {tbl}(ns)")
         except Exception:
             pass
+    if not con.execute("SELECT 1 FROM schema_migrations WHERE version=1").fetchone():
+        from .relations import backfill_legacy_relationships
+
+        backfill_legacy_relationships(con)
+        con.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
+            (time.time(),),
+        )
+    if not con.execute("SELECT 1 FROM schema_migrations WHERE version=2").fetchone():
+        from .relations import (
+            backfill_edge_namespaces,
+            backfill_legacy_relationships,
+        )
+
+        backfill_legacy_relationships(con)
+        backfill_edge_namespaces(con)
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_fact_evidence_ns "
+            "ON fact_evidence(ns, fact_id)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_fact_relations_ns "
+            "ON fact_relations(ns, src_fact_id)"
+        )
+        con.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+            (time.time(),),
+        )
     con.commit()
 
 

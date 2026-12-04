@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "description": "Hand-labeled cross-key supersession challenge set; relation means replace, not merely similar or related.",
+  "cases": [
+    {
+      "id": "editor-alias-duplicate",
+      "category": "duplicate",
+      "expected": "supersede",
+      "rationale": "Same user fact phrased under a different key.",
+      "old": {"entity": "user", "key": "editor", "value": "The user's code editor is Helix.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "user", "key": "preferred_code_editor", "value": "User prefers Helix as the code editor.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "favorite-color-revision",
+      "category": "revision",
+      "expected": "supersede",
+      "rationale": "Explicitly changed value of the same preference.",
+      "old": {"entity": "user", "key": "favorite_color", "value": "User's favorite color is blue.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "user", "key": "color_preference", "value": "The user's favorite color is red.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "travel-month-revision",
+      "category": "revision",
+      "expected": "supersede",
+      "rationale": "New date explicitly revises the old trip date.",
+      "old": {"entity": "user", "key": "trip_month", "value": "User's trip is in June.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "user", "key": "vacation_month", "value": "The user is traveling in August.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "editor-vs-terminal-theme",
+      "category": "compatible-hard-negative",
+      "expected": "coexist",
+      "rationale": "Same theme applies independently to two different applications.",
+      "old": {"entity": "user", "key": "editor_theme", "value": "User prefers dark mode in the code editor.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "user", "key": "terminal_theme", "value": "User prefers dark mode in the terminal.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "production-vs-staging-deploy",
+      "category": "compatible-hard-negative",
+      "expected": "coexist",
+      "rationale": "Production and staging deployments are separate environments.",
+      "old": {"entity": "project", "key": "production_deploy", "value": "Deploy the app to production after tests pass.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "project", "key": "staging_deploy", "value": "Deploy the app to staging after tests pass.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "all-apps-vs-desktop-theme",
+      "category": "compatible-hard-negative",
+      "expected": "coexist",
+      "rationale": "The narrower desktop claim does not replace the broader all-apps claim.",
+      "old": {"entity": "user", "key": "theme_all_apps", "value": "User prefers dark mode across all applications.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "user", "key": "theme_desktop", "value": "User prefers dark mode in desktop applications.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "python-backend-vs-tests",
+      "category": "compatible",
+      "expected": "coexist",
+      "rationale": "The project can use Python for both backend and tests.",
+      "old": {"entity": "project", "key": "backend_language", "value": "The project uses Python for its backend.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "project", "key": "test_language", "value": "The project uses Python for its tests.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "sqlite-memory-vs-cache",
+      "category": "compatible",
+      "expected": "coexist",
+      "rationale": "Persistent memory and a working-memory cache are distinct roles.",
+      "old": {"entity": "project", "key": "persistent_memory", "value": "The project uses SQLite for persistent memory.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "project", "key": "working_cache", "value": "The project uses SQLite for its working-memory cache.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "model-speed-vs-accuracy",
+      "category": "compatible",
+      "expected": "coexist",
+      "rationale": "Different models can optimize different evaluation dimensions.",
+      "old": {"entity": "project", "key": "fastest_model", "value": "Model A is the fastest in measured tests.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "project", "key": "most_accurate_model", "value": "Model B is the most accurate in measured tests.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "method-local-vs-remote",
+      "category": "conditional-compatible",
+      "expected": "coexist",
+      "rationale": "Different conditions can justify the same method; neither claim replaces the other.",
+      "old": {"entity": "project", "key": "local_database_method", "value": "Use method X when the database is local.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "project", "key": "remote_database_method", "value": "Use method X when the database is remote.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "same-key-correction-control",
+      "category": "control-same-key",
+      "expected": "supersede",
+      "rationale": "Same-key explicit correction must keep working regardless of cross-key policy.",
+      "old": {"entity": "user", "key": "editor", "value": "The user's editor is Helix.", "confidence": 0.8, "namespace": "default"},
+      "new": {"entity": "user", "key": "editor", "value": "The user's editor is Zed.", "confidence": 0.8, "namespace": "default"}
+    },
+    {
+      "id": "confidence-window-control",
+      "category": "control-confidence",
+      "expected": "coexist",
+      "rationale": "A weak new candidate should not replace a strong established fact.",
+      "old": {"entity": "user", "key": "theme_all_apps", "value": "User prefers dark mode across all applications.", "confidence": 1.0, "namespace": "default"},
+      "new": {"entity": "user", "key": "theme_preferences", "value": "User prefers dark mode across all applications.", "confidence": 0.6, "namespace": "default"}
+    },
+    {
+      "id": "namespace-isolation-control",
+      "category": "control-namespace",
+      "expected": "coexist",
+      "rationale": "Cross-namespace facts must never supersede one another.",
+      "old": {"entity": "project", "key": "setting", "value": "The project uses Helix as its editor.", "confidence": 0.8, "namespace": "work"},
+      "new": {"entity": "project", "key": "setting_alias", "value": "The project editor is Helix.", "confidence": 0.8, "namespace": "personal"}
+    }
+  ]
+}

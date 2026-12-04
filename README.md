@@ -12,12 +12,14 @@ part back on the next prompt instead of re-reading a transcript.
 
 - **Hybrid recall**: sqlite-vec cosine + FTS5 + importance + recency + frequency,
   fused into one score (`recall@3 = 1.0` on the 11-case fixture eval).
-- **It forgets on purpose**: same-key writes supersede older values, cross-key
-  near-duplicates auto-resolve, and `forget` soft-deletes into a 30-day trash.
+- **It forgets on purpose**: same-key writes supersede older values; similar
+  cross-key facts stay visible for review instead of silently replacing one
+  another; `forget` soft-deletes into a 30-day trash.
 - **Consolidation worker**: episodes distill into facts and procedures with
   rules; an LLM hook is opt-in for the cases rules can't parse.
-- **Auditable**: `doctor facts` is a read-only audit of conflicts, duplicate
-  keys, and dead index slots. Nothing is hidden in a remote service.
+- **Auditable**: `doctor facts` checks conflicts, duplicate keys, and dead index
+  slots; `doctor evidence` checks source-episode provenance and typed-edge
+  integrity. Both are read-only. Nothing is hidden in a remote service.
 - **Portable**: JSONL export/import, timestamped backups with retention,
   namespaces per project.
 - **Embedder safety**: a failed embedding model fails closed (text-only rows)
@@ -59,8 +61,9 @@ That is the generic shape (Claude Desktop, Cursor, most clients). OpenCode uses
 
 Tools: `memory_store`, `memory_recall`, `memory_recent`, `memory_consolidate`,
 `memory_forget`, `memory_restore`, `memory_stats`, `memory_temporal`,
-`memory_export`, `memory_import`, `memory_vacuum`, `memory_maintenance`,
-`memory_backfill_vecs`, `memory_doctor_facts`, `memory_supersede`.
+  `memory_export`, `memory_import`, `memory_vacuum`, `memory_maintenance`,
+  `memory_backfill_vecs`, `memory_doctor_facts`, `memory_doctor_evidence`,
+  `memory_explain_fact`, `memory_supersede`.
 
 ## CLI and SDK
 
@@ -117,15 +120,17 @@ procedures over 78 episodes with zero LLM calls).
 
 Same `(entity, key, ns)` → reinforce (confidence +0.05) or supersede: the new
 value wins, the old row becomes `status='superseded'`, and its FTS/vec slots are
-dropped immediately. Cross-key near-duplicate (vec sim ≥ 0.88, same entity and
-namespace, new confidence within −0.10 of the old) → auto-supersede on write.
-It only runs when both rows have vectors; without them the write is a plain
-insert. Anything between 0.85 and 0.88 stays visible for `doctor`.
+dropped immediately. Similar cross-key facts are **not** auto-superseded:
+`doctor facts` surfaces them as candidates, and an owner can explicitly decide
+with `supersede`. Similarity alone cannot distinguish a correction from two
+compatible facts about the same topic.
 
 ## Facts doctor + explicit verdicts
 
 ```bash
 uv run ai-memory --embed st doctor facts                    # read-only audit
+uv run ai-memory doctor evidence                            # source-link integrity
+uv run ai-memory explain fact_abc --limit 10                 # evidence + versions
 uv run ai-memory supersede --old fact_abc --new fact_def     # owner verdict
 ```
 
@@ -136,6 +141,23 @@ threshold, different keys), same-key double-actives, dead FTS/vec slots
 index slots; the value stays in the audit trail. `backfill-vecs` fills missing
 vectors for **active** rows only and evicts vec slots of superseded ones.
 MCP equivalents: `memory_doctor_facts`, `memory_supersede`.
+`doctor evidence` reports fact/source-episode references and typed edge counts,
+including missing, trashed, cross-namespace, and malformed references. A
+`derived_from` edge records provenance; it is not a support/contradiction
+judgment. Same-key supersession writes a directed `supersedes` edge from the new
+fact version to the old one. MCP equivalent: `memory_doctor_evidence`.
+
+## Explain a fact
+
+```bash
+uv run ai-memory explain fact_abc --namespace myproject --limit 10
+```
+
+`explain` returns the fact, its directly linked episodes, and adjacent fact
+versions in both edge directions. Each section is capped at 25 items (default 5);
+long episode text and fact values are clipped with truncation flags. Soft-deleted
+facts and episodes are not exposed, while retained superseded versions remain
+explainable. MCP equivalent: `memory_explain_fact`.
 
 ## Portability and namespaces
 
@@ -153,6 +175,12 @@ uv run ai-memory backfill-vecs             # recompute rows missing from vec tab
 restorable for 30 days, then purged by vacuum. Suggested upkeep:
 `backup --keep 5` daily, `ai-memory-consolidate` every 30 minutes,
 `maintenance` weekly.
+
+Fact source-episode IDs remain attached while an episode is in the restore
+window. Permanent purge or age-based episode vacuum removes those IDs from
+active and restorable facts. Export includes only source IDs for active episodes
+in the same namespace; import prunes unresolved references. Export filtering
+does not mutate the live database.
 
 Namespaces isolate projects (`AI_MEMORY_NS=work` or per-call `namespace=`). Facts
 merge per namespace, consolidation never leaks across, and old DBs auto-migrate
@@ -241,7 +269,8 @@ AI_MEMORY_EMBED=st uv run pytest -q      # same suite with real embeddings
 
 The suite covers the write semantics (supersede, reinforce, cross-key conflict),
 recall ranking, extraction rules, the consolidation worker, portability,
-backfill, the doctor audit, and a real MCP stdio round trip
+backfill, fact/provenance doctor audits, bounded fact explanation, and real MCP
+stdio/HTTP round trips
 (`tests/test_mcp_stdio.py`).
 
 CI runs the same suite with `AI_MEMORY_EMBED=hash` (offline, no model download)
@@ -250,6 +279,22 @@ suite run locally.
 
 ## Changelog
 
+- **v0.9.4** *(released 2026-12-04, after a 2-day local soak)* — provenance and evidence
+  relationships. `source_episodes` and `superseded_by` are now also written as
+  typed edges in `fact_evidence` / `fact_relations` (migrations v1→v2, legacy
+  columns kept and dual-written), and `explain_fact` (`ai-memory explain`,
+  `memory_explain_fact`) walks one hop of evidence and version history in both
+  directions: namespace-scoped, bounded, trashed endpoints hidden, retained
+  superseded versions still explorable, no winner picked between
+  support/counterevidence. New read-only `doctor evidence` audit covers
+  linked/unlinked facts and missing, trashed, cross-namespace or malformed
+  episode references. Forget/restore/vacuum/export/import now define what
+  happens to those links. Conflict policy got *more* conservative, not less:
+  the cross-key auto-supersede is disabled after measurement (it wrongly
+  replaced 1 of 7 coexist cases and missed all 3 real cross-key revisions at
+  sim ≥ 0.88, with no good threshold in the sweep — `docs/measurements/`),
+  same-key corrections stay automatic, and `doctor facts` now reports
+  candidates for an owner `supersede` verdict instead of acting on similarity.
 - **v0.9.3** — OpenCode plugin moved in-tree (`integrations/opencode/`) and now
   keeps a warm MCP child instead of shelling out per hook: semantic recall at
   ~17ms and writes with real vectors immediately.

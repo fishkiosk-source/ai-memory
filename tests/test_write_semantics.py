@@ -5,6 +5,7 @@ import sys
 sys.path.insert(0, "src")
 
 from ai_memory import db as DB
+from ai_memory import doctor
 from ai_memory import recall as R
 from ai_memory import store as S
 from ai_memory.embeddings import HashEmbedder
@@ -16,7 +17,7 @@ def _setup(tmp_path):
     return con, emb
 
 
-def test_cross_key_collision_auto_supersedes(tmp_path):
+def test_cross_key_similarity_preserves_both_for_review(tmp_path):
     con, emb = _setup(tmp_path)
     old_id = S.store_fact(
         con,
@@ -39,29 +40,42 @@ def test_cross_key_collision_auto_supersedes(tmp_path):
     old = con.execute(
         "SELECT status,superseded_by FROM facts WHERE id=?", (old_id,)
     ).fetchone()
-    assert old["status"] == "superseded"
-    assert old["superseded_by"] == new_id
-    # T1.3: dead slots removed
+    assert old["status"] == "active"
+    assert old["superseded_by"] is None
+    assert (
+        con.execute("SELECT status FROM facts WHERE id=?", (new_id,)).fetchone()[
+            "status"
+        ]
+        == "active"
+    )
+    # Semantic similarity is surfaced for review; it does not mutate either fact.
+    audit = doctor.fact_audit(con, embed_fn=emb.embed, sim_threshold=0.85)
+    assert len(audit["conflicts"]) == 1
+    assert {audit["conflicts"][0][side]["key"] for side in ("a", "b")} == {
+        "model-table-old",
+        "model-scorecard",
+    }
+    assert con.execute("SELECT COUNT(*) FROM fact_relations").fetchone()[0] == 0
     assert (
         con.execute("SELECT COUNT(*) FROM facts_fts WHERE id=?", (old_id,)).fetchone()[
             0
         ]
-        == 0
+        == 1
     )
     assert (
         con.execute("SELECT COUNT(*) FROM vec_facts WHERE id=?", (old_id,)).fetchone()[
             0
         ]
-        == 0
+        == 1
     )
-    # recall shows only the new one
+    # Recall retains both until an owner explicitly supersedes one.
     hits = R.recall(
         con, "FINAL measured table", 5, qvec=emb.embed("FINAL measured table strict")
     )
-    assert [h.ref_id for h in hits if h.store == "fact"] == [new_id]
+    assert {h.ref_id for h in hits if h.store == "fact"} == {old_id, new_id}
 
 
-def test_confident_old_fact_not_superseded(tmp_path):
+def test_cross_key_similarity_does_not_auto_supersede_by_confidence(tmp_path):
     con, emb = _setup(tmp_path)
     old_id = S.store_fact(
         con,
@@ -71,7 +85,7 @@ def test_confident_old_fact_not_superseded(tmp_path):
         vec=emb.embed("user configured editor nvim"),
         confidence=1.0,
     )
-    S.store_fact(
+    new_id = S.store_fact(
         con,
         "user",
         "defaults",
@@ -80,7 +94,8 @@ def test_confident_old_fact_not_superseded(tmp_path):
         confidence=0.6,
     )
     old = con.execute("SELECT status FROM facts WHERE id=?", (old_id,)).fetchone()
-    assert old["status"] == "active"  # weak new + strong old → collision tolerated
+    new = con.execute("SELECT status FROM facts WHERE id=?", (new_id,)).fetchone()
+    assert old["status"] == new["status"] == "active"
 
 
 def test_no_vec_keeps_both(tmp_path):
@@ -184,8 +199,7 @@ def test_supersede_sdk_method(tmp_path):
         "fact A measured newer",
         vec=emb.embed("fact A measured newer"),
     )
-    # bypass auto-collision (sims below threshold on purpose): use SDK verdict
-    mem = sys.modules["ai_memory.sdk"].Memory
+    # Similarity only proposes review candidates; explicit owner verdicts mutate.
     from ai_memory.sdk import Memory as M
 
     m = M(db_path=str(tmp_path / "t.db"), embed_provider="hash", dim=64)
@@ -221,7 +235,7 @@ def test_namespace_isolation_in_collision(tmp_path):
         vec=emb.embed("user k1 shared phrase alpha beta gamma delta epsilon"),
         namespace="ns1",
     )
-    S.store_fact(
+    new_id = S.store_fact(
         con,
         "user",
         "k2",
@@ -229,9 +243,15 @@ def test_namespace_isolation_in_collision(tmp_path):
         vec=emb.embed("user k2 shared phrase alpha beta gamma delta epsilon"),
         namespace="ns2",
     )
-    # other-namespace same text must NOT destroy ns1 row
+    # Different namespaces remain isolated and no cross-key auto-supersede occurs.
     assert (
         con.execute("SELECT status FROM facts WHERE id=?", (old_id,)).fetchone()[
+            "status"
+        ]
+        == "active"
+    )
+    assert (
+        con.execute("SELECT status FROM facts WHERE id=?", (new_id,)).fetchone()[
             "status"
         ]
         == "active"

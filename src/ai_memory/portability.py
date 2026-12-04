@@ -8,11 +8,47 @@ import time
 
 FORMAT = "ai-memory-export"
 VERSION = 1
-TABLES = ("episodes", "facts", "procedures")
+TABLES = (
+    "episodes",
+    "facts",
+    "procedures",
+    "fact_evidence",
+    "fact_relations",
+)
+
+
+def _filter_source_episodes(
+    raw: str | None, fact_ns: str | None, episode_namespaces: dict[str, str]
+) -> tuple[str | None, int]:
+    """Keep only source IDs present in the same namespace; preserve malformed data."""
+    try:
+        refs = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return raw, 0
+    if not isinstance(refs, list):
+        return raw, 0
+    ns = fact_ns or "default"
+    valid = [
+        ref
+        for ref in refs
+        if isinstance(ref, str) and episode_namespaces.get(ref) == ns
+    ]
+    pruned = len(refs) - len(valid)
+    return (json.dumps(valid) if pruned else raw), pruned
 
 
 def export_db(con: sqlite3.Connection, path: str) -> dict:
     counts = {}
+    episode_namespaces = {
+        r["id"]: (r["ns"] or "default")
+        for r in con.execute("SELECT id, ns FROM episodes").fetchall()
+    }
+    fact_namespaces = {
+        r["id"]: (r["ns"] or "default")
+        for r in con.execute("SELECT id, ns FROM facts").fetchall()
+    }
+    source_links_pruned = 0
+    edges_pruned = 0
     with open(path, "w") as f:
         f.write(
             json.dumps(
@@ -30,18 +66,47 @@ def export_db(con: sqlite3.Connection, path: str) -> dict:
                 continue
             n = 0
             for r in con.execute(f"SELECT * FROM {tbl}").fetchall():
-                f.write(
-                    json.dumps({"table": tbl, "row": {c: r[c] for c in cols}}) + "\n"
-                )
+                row = {c: r[c] for c in cols}
+                if tbl == "facts":
+                    row["source_episodes"], pruned = _filter_source_episodes(
+                        row.get("source_episodes"), row.get("ns"), episode_namespaces
+                    )
+                    source_links_pruned += pruned
+                elif tbl == "fact_evidence":
+                    fact_ns = fact_namespaces.get(row["fact_id"])
+                    episode_ns = episode_namespaces.get(row["episode_id"])
+                    edge_ns = row.get("ns") or "default"
+                    if fact_ns is None or fact_ns != episode_ns or fact_ns != edge_ns:
+                        edges_pruned += 1
+                        continue
+                elif tbl == "fact_relations":
+                    src_ns = fact_namespaces.get(row["src_fact_id"])
+                    dst_ns = fact_namespaces.get(row["dst_fact_id"])
+                    edge_ns = row.get("ns") or "default"
+                    if src_ns is None or src_ns != dst_ns or src_ns != edge_ns:
+                        edges_pruned += 1
+                        continue
+                f.write(json.dumps({"table": tbl, "row": row}) + "\n")
                 n += 1
             counts[tbl] = n
-    return {"path": path, "bytes": os.path.getsize(path), **counts}
+    return {
+        "path": path,
+        "bytes": os.path.getsize(path),
+        "source_links_pruned": source_links_pruned,
+        "edges_pruned": edges_pruned,
+        **counts,
+    }
 
 
 def import_db(con: sqlite3.Connection, path: str, embed_fn=None) -> dict:
     from .db import vec_insert
+    from .relations import backfill_legacy_relationships
 
     counts = {t: 0 for t in TABLES}
+    imported_fact_ids: set[str] = set()
+    pending_edges: list[tuple[str, dict]] = []
+    source_links_pruned = 0
+    edges_pruned = 0
     with open(path) as f:
         header = json.loads(f.readline())
         assert header.get("format") == FORMAT, f"not an ai-memory export: {path}"
@@ -52,6 +117,9 @@ def import_db(con: sqlite3.Connection, path: str, embed_fn=None) -> dict:
             obj = json.loads(line)
             tbl, row = obj["table"], obj["row"]
             if tbl not in TABLES:
+                continue
+            if tbl in ("fact_evidence", "fact_relations"):
+                pending_edges.append((tbl, row))
                 continue
             cols = ", ".join(row.keys())
             qs = ", ".join("?" for _ in row)
@@ -67,6 +135,7 @@ def import_db(con: sqlite3.Connection, path: str, embed_fn=None) -> dict:
                 if embed_fn:
                     vec_insert(con, "vec_episodes", row["id"], embed_fn(row["text"]))
             elif tbl == "facts":
+                imported_fact_ids.add(row["id"])
                 con.execute(
                     "INSERT OR REPLACE INTO facts_fts(id,entity,key,value) VALUES(?,?,?,?)",
                     (row["id"], row["entity"], row["key"], row["value"]),
@@ -87,8 +156,61 @@ def import_db(con: sqlite3.Connection, path: str, embed_fn=None) -> dict:
                         embed_fn(f"{row.get('trigger', '')} {row.get('steps', '')}"),
                     )
             counts[tbl] += 1
+    episode_namespaces = {
+        r["id"]: (r["ns"] or "default")
+        for r in con.execute("SELECT id, ns FROM episodes").fetchall()
+    }
+    fact_namespaces = {
+        r["id"]: (r["ns"] or "default")
+        for r in con.execute("SELECT id, ns FROM facts").fetchall()
+    }
+    for tbl, edge in pending_edges:
+        if tbl == "fact_evidence":
+            fact_ns = fact_namespaces.get(edge.get("fact_id"))
+            episode_ns = episode_namespaces.get(edge.get("episode_id"))
+            edge_ns = edge.get("ns") or "default"
+            valid = fact_ns is not None and fact_ns == episode_ns and fact_ns == edge_ns
+        else:
+            src_ns = fact_namespaces.get(edge.get("src_fact_id"))
+            dst_ns = fact_namespaces.get(edge.get("dst_fact_id"))
+            edge_ns = edge.get("ns") or "default"
+            valid = src_ns is not None and src_ns == dst_ns and src_ns == edge_ns
+        if not valid:
+            edges_pruned += 1
+            continue
+        cols = ", ".join(edge.keys())
+        qs = ", ".join("?" for _ in edge)
+        con.execute(
+            f"INSERT OR REPLACE INTO {tbl}({cols}) VALUES({qs})",
+            tuple(edge.values()),
+        )
+        counts[tbl] += 1
+
+    for fact_id in imported_fact_ids:
+        row = con.execute(
+            "SELECT ns, source_episodes FROM facts WHERE id=?", (fact_id,)
+        ).fetchone()
+        if row is None:
+            continue
+        updated, pruned = _filter_source_episodes(
+            row["source_episodes"], row["ns"], episode_namespaces
+        )
+        if pruned:
+            con.execute(
+                "UPDATE facts SET source_episodes=? WHERE id=?", (updated, fact_id)
+            )
+            source_links_pruned += pruned
+    # Older exports contain source_episodes / superseded_by but no typed-edge
+    # tables. Keep imported rows compatible by deriving provenance and
+    # supersession edges after all endpoints have been loaded.
+    backfill_legacy_relationships(con)
     con.commit()
-    return {"path": path, **counts}
+    return {
+        "path": path,
+        "source_links_pruned": source_links_pruned,
+        "edges_pruned": edges_pruned,
+        **counts,
+    }
 
 
 def backup_db(db_path: str, dest: str | None = None, keep: int | None = None) -> str:

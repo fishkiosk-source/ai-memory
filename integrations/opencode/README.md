@@ -76,3 +76,9 @@ warm child handshook successfully.
   trying again (a crash loop must not respawn a model loader forever).
 - Writes from the hot path and the MCP server configured in `opencode.json` both
   go to the same SQLite file (WAL); keep both on the same `AI_MEMORY_EMBED`.
+- When registering the MCP server directly in `opencode.json`, set
+  `"protocol": "legacy"` on that server entry. The ST embedder takes ~10s to
+  load, and OpenCode's 2026-07-28 `server/discover` probe can time out first;
+  the server is left in modern mode while OpenCode falls back to `initialize`,
+  and the connection fails with "the initialize handshake is not accepted".
+  `legacy` skips the probe.

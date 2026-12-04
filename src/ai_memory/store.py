@@ -8,16 +8,15 @@ import time
 
 from . import salience
 from .db import has_vec, vec_delete, vec_insert, vec_search  # noqa: F401 (re-export)
+from . import relations as R
 
 
 def _nid(prefix: str = "mem") -> str:
     return f"{prefix}_{int(time.time() * 1000):x}_{random.randint(0, 0xFFFF):04x}"
 
 
-# Semantic thresholds (T1.2/T2.4, docs/plan.md). Need vecs; hash embedder works too,
-# it just splits differently — thresholds are on cosine sim of stored vecs.
-SEMANTIC_SUPERSEDE_SIM = 0.88  # same entity+ns, different key: new fact wins
-SEMANTIC_CONF_WINDOW = 0.10  # new confidence must be >= old - window to win
+# Procedure-only semantic dedupe threshold (T2.4). Fact similarity is diagnostic,
+# not enough to supersede a fact with a different key; see doctor.fact_audit.
 PROC_MERGE_SIM = 0.90  # procedure near-duplicate trigger+steps → merge
 
 
@@ -52,43 +51,99 @@ def store_episode(
     return mid
 
 
-def _nearest_other_fact(
-    con: sqlite3.Connection,
-    qvec: list[float] | None,
-    entity: str,
-    key: str,
-    namespace: str,
-) -> tuple[sqlite3.Row | None, float]:
-    """Nearest ACTIVE fact with same entity+ns but a DIFFERENT key.
-
-    Same-key rows are handled by the caller (reinforce/supersede path); this is
-    the cross-key collision check. Vec-unavailable or no qvec → (None, 0.0).
-    """
-    if not qvec or not has_vec(con):
-        return None, 0.0
-    try:
-        for ref_id, dist in vec_search(con, "vec_facts", qvec, limit=8):
-            row = con.execute("SELECT * FROM facts WHERE id=?", (ref_id,)).fetchone()
-            if row is None or not _is_active(row["status"]):
-                continue
-            if (row["ns"] or "default") != namespace or row["entity"] != entity:
-                continue
-            if row["key"] == key:
-                continue
-            return row, max(0.0, 1.0 - dist)
-    except Exception:
-        pass
-    return None, 0.0
-
-
 def _supersede_row(con: sqlite3.Connection, old_id: str, new_id: str) -> None:
     """Mark old row superseded and drop its index slots (T1.3 hygiene)."""
+    row = con.execute("SELECT ns FROM facts WHERE id=?", (old_id,)).fetchone()
+    namespace = (row["ns"] or "default") if row else "default"
     con.execute(
         "UPDATE facts SET status='superseded', superseded_by=? WHERE id=?",
         (new_id, old_id),
     )
     con.execute("DELETE FROM facts_fts WHERE id=?", (old_id,))
     vec_delete(con, "vec_facts", old_id)
+    R.add_fact_relation(
+        con,
+        new_id,
+        old_id,
+        "supersedes",
+        namespace=namespace,
+        asserted_by="write_path",
+    )
+
+
+def _add_fact_sources(
+    con: sqlite3.Connection, fact_id: str, episode_ids: list[str]
+) -> None:
+    for episode_id in episode_ids:
+        if isinstance(episode_id, str) and episode_id:
+            R.add_fact_evidence(
+                con,
+                fact_id,
+                episode_id,
+                relation="derived_from",
+                asserted_by="store_path",
+            )
+
+
+def remove_episode_sources(con: sqlite3.Connection, episode_ids: set[str]) -> int:
+    """Remove references to permanently deleted episodes from fact rows.
+
+    This updates active facts and restorable fact snapshots in trash. Soft-delete
+    itself does not call this: source links remain valid during the restore window.
+    The caller owns the transaction and commit.
+    """
+    ids = {ref for ref in episode_ids if ref}
+    if not ids:
+        return 0
+
+    removed = 0
+
+    def clean(raw: str | None) -> tuple[str | None, int]:
+        nonlocal removed
+        try:
+            refs = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            return raw, 0
+        if not isinstance(refs, list):
+            return raw, 0
+        kept = [ref for ref in refs if not (isinstance(ref, str) and ref in ids)]
+        count = len(refs) - len(kept)
+        if count == 0:
+            return raw, 0
+        removed += count
+        return json.dumps(kept), count
+
+    for row in con.execute(
+        "SELECT id, source_episodes FROM facts WHERE source_episodes IS NOT NULL"
+    ).fetchall():
+        updated, count = clean(row["source_episodes"])
+        if count:
+            con.execute(
+                "UPDATE facts SET source_episodes=? WHERE id=?", (updated, row["id"])
+            )
+
+    has_trash = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trash'"
+    ).fetchone()
+    if has_trash:
+        for row in con.execute(
+            "SELECT id, row FROM trash WHERE tbl='facts'"
+        ).fetchall():
+            try:
+                fact = json.loads(row["row"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(fact, dict):
+                continue
+            updated, count = clean(fact.get("source_episodes"))
+            if count:
+                fact["source_episodes"] = updated
+                con.execute(
+                    "UPDATE trash SET row=? WHERE id=?",
+                    (json.dumps(fact), row["id"]),
+                )
+    R.remove_episode_links(con, ids)
+    return removed
 
 
 def store_fact(
@@ -110,18 +165,6 @@ def store_fact(
         (entity, key, namespace),
     ).fetchone()
     mid = _nid("fact")
-    dup_row = None
-    if row is None:
-        # semantic collision check (T1.2): near-duplicate of an existing fact
-        # under a different key. Auto-supersede only when confidence is
-        # comparable; otherwise both stay active (doctor reports the pair).
-        cand, sim = _nearest_other_fact(con, vec, entity, key, namespace)
-        if (
-            cand is not None
-            and sim >= SEMANTIC_SUPERSEDE_SIM
-            and confidence >= float(cand["confidence"] or 0.8) - SEMANTIC_CONF_WINDOW
-        ):
-            dup_row = cand
     if row:  # merge/invalidate = cortical consolidation (per-namespace)
         old_src = json.loads(row["source_episodes"] or "[]")
         merged = sorted(set(old_src) | set(source_episodes))
@@ -134,6 +177,7 @@ def store_fact(
                 "UPDATE facts SET confidence=?,importance=?,updated=?,source_episodes=? WHERE id=?",
                 (conf, max(imp, 0.5), ts, json.dumps(merged), row["id"]),
             )
+            _add_fact_sources(con, row["id"], source_episodes)
             if vec is not None:
                 vec_insert(con, "vec_facts", row["id"], vec)
             con.commit()
@@ -145,8 +189,9 @@ def store_fact(
             (mid, entity, key, value),
         )
     else:
-        if dup_row is not None:
-            _supersede_row(con, dup_row["id"], mid)
+        # A similar fact under another key may be a compatible scope or
+        # condition, not a correction. Preserve it and let doctor/supersede
+        # provide the review and explicit owner-verdict path.
         con.execute(
             "INSERT INTO facts_fts(id,entity,key,value) VALUES(?,?,?,?)",
             (mid, entity, key, value),
@@ -167,6 +212,7 @@ def store_fact(
             None,
         ),
     )
+    _add_fact_sources(con, mid, source_episodes)
     vec_insert(con, "vec_facts", mid, vec)
     con.commit()
     return mid
