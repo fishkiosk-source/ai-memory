@@ -1,9 +1,12 @@
 """Read path: hybrid FTS + sqlite-vec, recency*importance rerank.
 
 Final per architecture.md (v0.9):
-  score = 0.45*vec_sim + 0.3*fts_norm + 0.15*importance + 0.05*recency + 0.05*freq
+  score = 0.45*vec_sim + 0.3*lex + 0.15*importance + 0.05*recency + 0.05*freq
   vec_sim = 1 - cosine_distance (sqlite-vec), clipped to [0,1]
-  fts_norm = 1/(1+rank) over FTS hit order; 0 when no FTS hit
+  lex = bm25 magnitude saturation, m/(m+BM25_SAT) where m=-bm25(); 0 when no
+        FTS hit. Rank position is NOT used: 1/(1+rank) gave a full 0.3 to
+        whichever row happened to be first in the table's own ranking, so a
+        weak exact-token hit could outrank a semantically correct row.
   freq = log1p(access_count)/log1p(20), capped at 1 (access_log reads only)
 """
 
@@ -18,11 +21,47 @@ from .models import RecallHit
 
 W_VEC, W_FTS, W_IMP, W_REC, W_FREQ = 0.45, 0.3, 0.15, 0.05, 0.05
 FREQ_SAT = 20  # accesses at which the frequency boost saturates
+BM25_SAT = 8.0  # bm25 magnitude that earns half of W_FTS (bench: plateau 8-16)
 
 
 def _recency(ts: float, lam: float = 0.01) -> float:
     age_days = max(0.0, (time.time() - ts) / 86400)
     return math.exp(-lam * age_days)
+
+
+def _lex_norm(bm25: float | None) -> float:
+    """BM25 is negative-is-better in FTS5; use its magnitude, saturated."""
+    m = max(0.0, -(bm25 or 0.0))
+    return m / (m + BM25_SAT)
+
+
+def _query_tokens(query: str) -> list[str]:
+    # FTS5 MATCH chokes on punctuation; keep alnum/space/*/" only.
+    # Drop stopwords: "user"/"like"/"what" otherwise match every user fact.
+    q = "".join(c if c.isalnum() or c in ' *"' else " " for c in query).strip()
+    toks = [t for t in (t.lower() for t in q.split()) if len(t) > 1][:10]
+    return [t for t in toks if t not in STOP]
+
+
+def _sanitize_match(query: str) -> str | None:
+    toks = _query_tokens(query)
+    if not toks:
+        return None
+    return " OR ".join(toks)
+
+
+def _coverage(tokens: list[str], text: str) -> float:
+    """Share of query tokens present in the row.
+
+    BM25 collapses to ~0 when a term appears in half the corpus (IDF=0), which
+    happens in tiny DBs and exactly at the point where exact-name lookup has to
+    work. Coverage still separates the rows there. Deliberately a small share of
+    the lexical weight: paraphrase queries have zero coverage by definition.
+    """
+    if not tokens:
+        return 0.0
+    low = text.lower()
+    return sum(1 for t in tokens if t in low) / len(tokens)
 
 
 STOP = {
@@ -65,17 +104,6 @@ STOP = {
 }
 
 
-def _sanitize_match(query: str) -> str | None:
-    # FTS5 MATCH chokes on punctuation; keep alnum/space/*/" only.
-    # Drop stopwords: "user"/"like"/"what" otherwise match every user fact.
-    q = "".join(c if c.isalnum() or c in ' *"' else " " for c in query).strip()
-    toks = [t.lower() for t in q.split() if len(t) > 1][:10]
-    toks = [t for t in toks if t not in STOP]
-    if not toks:
-        return None
-    return " OR ".join(toks)
-
-
 def _freq_norm(count: int) -> float:
     try:
         return min(1.0, math.log1p(max(0, count)) / math.log1p(FREQ_SAT))
@@ -110,25 +138,25 @@ def recall(
 ) -> list[RecallHit]:
     """Hybrid recall. since/until are epoch bounds on row time
     (episodes.ts, facts/procedures .updated). No DB writes."""
-    fts_rank: dict[tuple[str, str], float] = {}  # (store, id) -> fts_norm
+    fts_rank: dict[tuple[str, str], float] = {}  # (store, id) -> bm25 saturation
     vec_sim: dict[tuple[str, str], float] = {}
+    tokens = _query_tokens(query)
 
-    # 1. FTS candidates (rank-normalized)
-    mq = _sanitize_match(query)
+    # 1. FTS candidates (bm25 magnitude, not rank position)
+    mq = " OR ".join(tokens) or None
     if mq:
         for tbl, store in (("episodes_fts", "episode"), ("facts_fts", "fact")):
             try:
-                # ORDER BY bm25: without it FTS5 returns rows in rowid order, so
-                # rank 0 went to the OLDEST matching row and the fts_norm boost
-                # systematically punished newer (more relevant) writes.
+                # ORDER BY bm25 only for a deterministic truncation order; the
+                # score itself is the magnitude so ties cannot ride rank.
                 rows = con.execute(
-                    f"SELECT id FROM {tbl} WHERE {tbl} MATCH ? "
+                    f"SELECT id, bm25({tbl}) AS s FROM {tbl} WHERE {tbl} MATCH ? "
                     f"ORDER BY bm25({tbl}) LIMIT 50",
                     (mq,),
                 ).fetchall()
-                for rank, r in enumerate(rows):
+                for r in rows:
                     key = (store, r["id"])
-                    fts_rank[key] = max(fts_rank.get(key, 0.0), 1.0 / (1.0 + rank))
+                    fts_rank[key] = max(fts_rank.get(key, 0.0), _lex_norm(r["s"]))
             except Exception:
                 pass
     if not fts_rank:  # LIKE fallback for odd queries
@@ -198,7 +226,7 @@ def recall(
             continue
         score = (
             W_VEC * vec_sim.get((store, ref_id), 0.0)
-            + W_FTS * fts_rank.get((store, ref_id), 0.0)
+            + W_FTS * (0.8 * fts_rank.get((store, ref_id), 0.0) + 0.2 * _coverage(tokens, text))
             + W_IMP * imp
             + W_REC * _recency(ts)
             + W_FREQ * _freq_norm(counts.get(ref_id, 0))

@@ -136,12 +136,22 @@ IDs: `mem_<ulid-ish>` via `time + random`. Timestamps: unix float UTC.
 ## 6. Recall Ranking (v0.9)
 
 ```
-candidates = fts_top_50 (rank-norm 1/(1+rank)) ∪ vec_top_50 (sqlite-vec cosine distance)
+candidates = fts_top_50 (bm25) ∪ vec_top_50 (sqlite-vec cosine distance)
 vec_sim = clip(1 - cosine_distance, 0, 1)
-score = 0.45*vec_sim + 0.3*fts_norm + 0.15*importance + 0.05*recency_decay + 0.05*freq
+lex = 0.8 * m/(m+8) + 0.2 * coverage
+      m = max(0, -bm25()) for the row's best FTS match (magnitude, not rank)
+      coverage = share of query tokens present in the row text
+score = 0.45*vec_sim + 0.3*lex + 0.15*importance + 0.05*recency_decay + 0.05*freq
 recency_decay = exp(-0.01 * age_days)
 freq = log1p(access_count)/log1p(20), capped at 1 (saturates ~20 accesses)
 ```
+
+Rank position was used until 2026-12-08 (`1/(1+rank)`), which handed a full
+0.3 to whichever row happened to lead its table's own ordering. Coverage is the
+guard for tiny corpora, where bm25 IDF collapses to 0 for terms that appear in
+half the docs. Measured on `scripts/bench_rank.py` (30-row corpus padded with
+short generic facts): top-1 10→11/13 and MRR 0.846→0.910 on ST; 5→10/13 and
+0.526→0.833 on hash.
 
 - `vec0` tables `vec_episodes` / `vec_facts` / `vec_procedures`, 384-dim, `serialize_float32`, indexed at store time.
 - FTS5 query sanitized (`OR` of alnum tokens, LIKE fallback).

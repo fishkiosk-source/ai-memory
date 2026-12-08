@@ -91,10 +91,16 @@ Candidates come from FTS5 (bm25-ordered, top 50) and from the vector index
 | signal | weight |
 | --- | --- |
 | vector similarity | 0.45 |
-| FTS rank (normalized) | 0.30 |
+| lexical (bm25 magnitude, saturating) | 0.30 |
 | importance | 0.15 |
 | recency (λ = 0.01) | 0.05 |
 | access frequency | 0.05 |
+
+Lexical score is `0.8 * m/(m+8) + 0.2 * coverage`, where `m` is the bm25
+magnitude of the row's best match (not its rank position) and coverage is the
+share of query tokens present in the row. Rank position was used until
+2026-12-08, which gave a full 0.3 to whichever row happened to lead its table's
+own ordering.
 
 Superseded and trashed rows never surface. Recency is deliberately light — it
 does not age out a fact you still rely on.
