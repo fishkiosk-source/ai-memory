@@ -10,8 +10,9 @@ Agents forget everything between sessions. This gives them a place to put what
 they learned — preferences, decisions, runbooks — and a way to get the relevant
 part back on the next prompt instead of re-reading a transcript.
 
-- **Hybrid recall**: sqlite-vec cosine + FTS5 + importance + recency + frequency,
-  fused into one score (`recall@3 = 1.0` on the 11-case fixture eval).
+- **Hybrid recall**: sqlite-vec cosine + FTS5 bm25 + importance + recency +
+  frequency, fused into one score (`recall@3 = 1.0` on the 11-case fixture eval,
+  top-1 11/13 on the padded ranking bench).
 - **It forgets on purpose**: same-key writes supersede older values; similar
   cross-key facts stay visible for review instead of silently replacing one
   another; `forget` soft-deletes into a 30-day trash.
@@ -204,7 +205,7 @@ integrations/opencode/install.sh
 ```
 
 It keeps one warm `ai-memory-mcp` child over stdio (`AI_MEMORY_EMBED=st`), so the
-model load is paid once at editor start and hooks get semantic recall in ~17ms.
+model load is paid once at editor start and hooks get semantic recall in ~20ms.
 If that child is dead or still warming, hooks fall back to the CLI with
 `AI_MEMORY_EMBED=off` (FTS-only recall, text-only writes that the worker
 backfills). A broken child degrades recall quality; it never breaks a prompt.
@@ -285,6 +286,16 @@ suite run locally.
 
 ## Changelog
 
+- **v0.9.5** *(released 2026-12-08)* — ranking and upkeep honesty. The lexical
+  component of recall was `1/(1+rank)`, so whichever row led its table's own
+  ordering collected the full 0.30 regardless of match quality; it is now
+  `0.8 * bm25 saturation + 0.2 * query-token coverage`, with rank unscored and
+  coverage guarding the tiny-corpus case where bm25 IDF collapses to 0
+  (`tests/test_rank_bench.py`, `scripts/bench_rank.py` — top-1 is measured
+  separately because the 11-case eval saturates at 1.0). Backups no longer leave
+  `-wal`/`-shm` siblings behind when a pruned `.bak` is deleted, and the
+  30-minute consolidate worker no longer builds the embedding model on cycles
+  with no work (idle run 7.9s → 0.22s).
 - **v0.9.4** *(released 2026-12-04, after a 2-day local soak)* — provenance and evidence
   relationships. `source_episodes` and `superseded_by` are now also written as
   typed edges in `fact_evidence` / `fact_relations` (migrations v1→v2, legacy

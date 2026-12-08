@@ -1,14 +1,16 @@
-# ai-memory plan of record — 2026-11-14 (rev 4, after v0.9.4 build)
+# ai-memory plan of record — 2026-12-08 (rev 5, after v0.9.5)
 
 Working plan for the agreed priorities. Rev 1 covered Track 1 (fact
 conflict/staleness) and Track 2 (procedure farming); both shipped in v0.9 /
 v0.9.1. Rev 2 records the v0.9.2 correctness fixes and Track 3 (the hook recall
 path). Rev 3 records v0.9.3 and starts Track 4: measured foundations for
 provenance-aware, conflict-aware memory. Rev 4 records the v0.9.4 build (Track 4
-T4.0–T4.4 implemented, 89 tests) — it is held locally for a one-week test period
-before any push or tag; `v0.9.3` remains the published tag. Track 4 is
-exploratory and incremental; each behavior change requires a measured failure
-mode and a passing fixture.
+T4.0–T4.4 implemented, 89 tests), which shipped and is tagged `v0.9.4`. Rev 5
+records v0.9.5: the recall lexical score stops using rank position, the
+consolidate worker stops loading the embedder on idle cycles, backup pruning
+drops journal siblings, and `scripts/bench_rank.py` measures top-1 (93 tests).
+Track 4 is exploratory and incremental; each behavior change requires a
+measured failure mode and a passing fixture.
 
 ## Ground truth verified (supersedes earlier session claims)
 
@@ -43,7 +45,10 @@ Track 1 — fact conflict + staleness:
       `backfill_vecs` evicts superseded slots, fills active rows only).
 - [ ] T1.4 Staleness pressure — deferred; recency weight 0.05 is cosmetic.
 - [x] T1.5 Recall eval at 11 cases (`tests/test_eval.py`, recall@3 = 1.0 ST).
-      Expanding to ~20 cases (stale + conflict fixtures) still open.
+      Expanded 2026-12-08 with a padded ranking bench (`scripts/bench_rank.py`,
+      floor pinned by `tests/test_rank_bench.py`) because recall@3 on 8 docs
+      cannot see an ordering defect. Growing the fixture eval to ~20 cases
+      (stale + conflict) is still open.
 
 Track 2 — procedure farming:
 - [x] T2.1 Multi-procedure extraction (`extract_multi` tests).
@@ -66,6 +71,21 @@ v0.9.2 correctness fixes (found by exercising the MCP, not by reading code):
 - [x] OpenCode: `ai-memory` MCP now `codemode: true` (15 tools in the Code Mode
       catalog); `scripts/mcp-reload.sh` for kill + reconnect; reconnect procedure
       documented in README and the ai-memory skill.
+
+v0.9.5 ranking + upkeep (2026-12-08):
+- [x] Lexical score no longer uses rank position. `1/(1+rank)` gave the full
+      0.30 to whichever row led its table's ordering, so weak exact-token hits
+      beat semantically correct long rows. Now `0.8*m/(m+8) + 0.2*coverage`
+      (bm25 magnitude + query-token coverage). Measured: ST top-1 10→11/13,
+      MRR .846→.910; hash top-1 5→10/13, MRR .526→.833. Coverage added because
+      bm25 IDF collapses to 0 in tiny corpora (term in half the docs), where
+      exact-name lookup must still work.
+- [x] `scripts/bench_rank.py` + `tests/test_rank_bench.py`: 30-row padded corpus,
+      top-1 graded separately from recall@3 (the 11-case eval saturates).
+- [x] `prune_backups()` deletes `-wal`/`-shm` siblings of pruned `.bak` files
+      (a WAL-inherited backup left them behind forever).
+- [x] `ai-memory-consolidate` probes for pending work before building the ST
+      embedder: idle cron 7.9s → 0.22s, 48 runs/day.
 
 ## Track 3 — hook recall path (the plugin, i.e. what runs on every prompt)
 
