@@ -240,8 +240,12 @@ def prune_backups(db_path: str, keep: int = 14) -> int:
     cands = sorted(glob.glob(f"{db_path}.*.bak"), key=os.path.getmtime)
     doomed = cands[: max(0, len(cands) - keep)]
     for p in doomed:
-        try:
-            os.remove(p)
-        except OSError:
-            pass
+        # A backup taken from a WAL source inherits WAL mode, so closing it can
+        # leave -wal/-shm siblings behind. Drop them with the .bak or they
+        # outlive every prune and litter the repo root.
+        for path in (p, f"{p}-wal", f"{p}-shm"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
     return len(doomed)

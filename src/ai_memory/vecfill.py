@@ -29,20 +29,49 @@ JOBS = (
 )
 
 
+def _missing_ids(con: sqlite3.Connection, base: str, vec_tbl: str) -> list:
+    """Rows in `base` with no vector. Superseded facts never count (T1.3)."""
+    is_fact = base == "facts"
+    try:
+        return [
+            r[0]
+            for r in con.execute(
+                f"SELECT id FROM {base} WHERE id NOT IN "
+                f"(SELECT id FROM {vec_tbl})"
+                + (" AND (status IS NULL OR status='active')" if is_fact else "")
+            ).fetchall()
+        ]
+    except Exception:  # vec tables absent
+        return []
+
+
+def has_pending_vectors(con: sqlite3.Connection) -> bool:
+    """True when backfill_vecs() would have anything to fill or evict.
+
+    Cheap read-only probe for the worker: it lets the cron skip loading the
+    sentence-transformer model on cycles where there is no work at all.
+    """
+    for base, vec_tbl, _text_fn in JOBS:
+        if _missing_ids(con, base, vec_tbl):
+            return True
+    try:
+        stale = con.execute(
+            "SELECT 1 FROM vec_facts WHERE id IN "
+            "(SELECT id FROM facts WHERE status IS NOT NULL AND status!='active')"
+            " LIMIT 1"
+        ).fetchone()
+    except Exception:
+        stale = None
+    return stale is not None
+
+
 def backfill_vecs(con: sqlite3.Connection, vec_fn: VecFn) -> dict:
     """Recompute vectors for rows missing from the vec tables. Returns counts."""
     out: dict = {}
     for base, vec_tbl, text_fn in JOBS:
         try:
             is_fact = base == "facts"
-            missing = [
-                r[0]
-                for r in con.execute(
-                    f"SELECT id FROM {base} WHERE id NOT IN "
-                    f"(SELECT id FROM {vec_tbl})"
-                    + (" AND (status IS NULL OR status='active')" if is_fact else "")
-                ).fetchall()
-            ]
+            missing = _missing_ids(con, base, vec_tbl)
             if is_fact:
                 evicted = 0
                 for r in con.execute("SELECT id FROM vec_facts").fetchall():

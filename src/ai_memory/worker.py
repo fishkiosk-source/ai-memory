@@ -41,38 +41,61 @@ def main(argv: list[str] | None = None) -> int:
 
     from .embeddings import get_embedder, DIM_DEFAULT
 
-    try:
-        _embedder = get_embedder(args.embed, DIM_DEFAULT)
-        _dim = getattr(_embedder, "dim", DIM_DEFAULT)
-    except Exception:
-        _embedder, _dim = None, DIM_DEFAULT
+    # Lazy: the ST model costs ~1s to load and the cron fires 48x/day. Build it
+    # only on cycles that actually have rows to embed (a --loop run reuses it).
+    _state: dict = {"loaded": False, "embedder": None, "vec": None, "dim": DIM_DEFAULT}
+
+    def _load_embedder():
+        if _state["loaded"]:
+            return _state["embedder"]
+        _state["loaded"] = True
+        try:
+            _embedder = get_embedder(args.embed, DIM_DEFAULT)
+            _state["dim"] = getattr(_embedder, "dim", DIM_DEFAULT)
+        except Exception:
+            _embedder = None
+        _state["embedder"] = _embedder
+        return _embedder
 
     def _vec(text: str):
+        embedder = _state["embedder"]
         try:
-            if _embedder is None:
+            if embedder is None:
                 return None
-            v = _embedder.embed(text)
-            if v is not None and len(v) == _dim:
+            v = embedder.embed(text)
+            if v is not None and len(v) == _state["dim"]:
                 return v
             return None
         except Exception:
             return None
 
+    def _has_work(con) -> bool:
+        from .vecfill import has_pending_vectors
+
+        if args.reprocess or args.vacuum:
+            return True
+        if con.execute("SELECT 1 FROM episodes WHERE processed=0 LIMIT 1").fetchone():
+            return True
+        return has_pending_vectors(con)
+
     def run() -> dict:
         con = connect(args.db)
         try:
+            active = _has_work(con)
+            if active:
+                _load_embedder()
             res = C.run_once(
                 con,
                 limit=args.limit,
                 vacuum=args.vacuum,
                 llm=args.llm,
                 reprocess=args.reprocess,
-                embed_fn=_vec,
+                embed_fn=_vec if active else None,
             )
             # Writers that cannot embed (plugin CLI path uses AI_MEMORY_EMBED=off
             # for speed) leave text-only rows behind. The sleep cycle is the
             # natural place to give them real vectors, so recall sees them.
-            if _embedder is not None:
+            if active and _state["embedder"] is not None:
                 from .vecfill import backfill_vecs
 
                 filled = backfill_vecs(con, _vec)

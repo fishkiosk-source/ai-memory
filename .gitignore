@@ -9,3 +9,5 @@ __pycache__/
 dist/
 *.db-shm
 *.db-wal
+*.bak-shm
+*.bak-wal

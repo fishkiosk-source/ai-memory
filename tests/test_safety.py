@@ -194,6 +194,22 @@ def test_backup_prune_keep():
                 pass
 
 
+def test_backup_prune_drops_wal_siblings():
+    """Prune must not orphan a deleted backup's -wal/-shm litter."""
+    m = _mem()
+    m.store("backup prune sibling check")
+    old = m.backup(keep=1)
+    old_mtime = os.path.getmtime(old)
+    os.utime(old, (old_mtime - 10, old_mtime - 10))
+    for suf in ("-wal", "-shm"):
+        with open(old + suf, "wb") as f:
+            f.write(b"stale")
+    m.backup(keep=1)  # newer .bak exists now, so prune drops `old`
+    assert not os.path.exists(old)
+    assert not os.path.exists(old + "-wal")
+    assert not os.path.exists(old + "-shm")
+
+
 if __name__ == "__main__":
     for fn in (
         test_forget_restore_roundtrip,
@@ -203,6 +219,7 @@ if __name__ == "__main__":
         test_trash_purge_detaches_episode_sources,
         test_episode_vacuum_detaches_active_and_restorable_fact_sources,
         test_backup_prune_keep,
+        test_backup_prune_drops_wal_siblings,
     ):
         fn()
         print(f"OK {fn.__name__}")

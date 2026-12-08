@@ -63,6 +63,48 @@ def test_memory_honors_env_embed_provider(tmp_path, monkeypatch):
     assert type(m.embedder).__name__ == "HashEmbedder"
 
 
+def test_has_pending_vectors_probe(tmp_path):
+    from ai_memory import vecfill
+
+    m = Memory(db_path=str(tmp_path / "probe.db"), embed_provider="hash")
+    assert vecfill.has_pending_vectors(m.con) is False, "clean db has no work"
+    eid = m.store("probe episode text")
+    m.con.execute("DELETE FROM vec_episodes WHERE id=?", (eid,))
+    m.con.commit()
+    assert vecfill.has_pending_vectors(m.con) is True, "unembedded row is work"
+    m.backfill_vecs()
+    assert vecfill.has_pending_vectors(m.con) is False
+    # superseded facts must never be resurrected into the vec index
+    fid = m.store("probe fact val", kind="fact", entity="user", key="probe_k")
+    m.con.execute("UPDATE facts SET status='superseded' WHERE id=?", (fid,))
+    m.con.execute("DELETE FROM vec_facts WHERE id=?", (fid,))
+    m.con.commit()
+    assert vecfill.has_pending_vectors(m.con) is False, "dead fact is not work"
+
+
+def test_worker_skips_embedder_when_idle(tmp_path, monkeypatch):
+    """Cron fires 48x/day: an idle cycle must not load the ST model."""
+    import ai_memory.embeddings as E
+    from ai_memory import worker
+
+    db = str(tmp_path / "idle.db")
+    Memory(db_path=db, embed_provider="hash")  # schema, no rows
+    calls = []
+    real = E.get_embedder
+
+    def spy(*a, **kw):
+        calls.append(a)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(E, "get_embedder", spy)
+    monkeypatch.setenv("AI_MEMORY_DB", db)
+    assert worker.main(["--embed", "hash"]) == 0
+    assert calls == [], "idle cycle built an embedder"
+    Memory(db_path=db, embed_provider="hash").store("now there is work")
+    assert worker.main(["--embed", "hash"]) == 0
+    assert calls, "loaded db skipped the embedder"
+
+
 def test_config_reads_env_at_instantiation(monkeypatch):
     from ai_memory.config import Config
 
