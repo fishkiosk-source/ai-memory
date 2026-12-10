@@ -298,9 +298,18 @@ understands "my X is Y", while session text says "Sam prefers...",
 
 ### Step 15 — Release v0.9.7
 
-- [ ] Full gates (hash+ST suite, both benches, doctor), bump version
-      before tagging, commit, push, tag, GitHub release last, MCP
-      reload + live verification (new meta keys / gate param serving).
+- [x] Full gates: 106 passed hash and ST; `bench_rank` unchanged
+      (ST 11/13, hash 10/13); `bench_prod` 10/12 MRR 0.875 dup 0
+      (known/novel top-1 means 0.636/0.375). Version bumped before
+      tagging, commit `7eb88e6`, pushed, tagged `v0.9.7`, GitHub
+      release published last, CI run 48631087724 green.
+- [x] Plugin deployed via `install.sh` (live copy identical to repo);
+      MCP reloaded and verified live: gate params serving (docs-vault
+      gated recall keeps 3/3; the Sam-mention novel query still passes
+      on genuinely high vec_sim — the known hard case from the sweep),
+      doctor returns `long_values` (38) / `suspect_keys` (24).
+- Done 2026-12-10. Queue complete: built Steps 9, 10, 12, 13;
+  measured no-builds Steps 11, 14.
 
 ## Deferred (decided, not now)
 
