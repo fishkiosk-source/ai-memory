@@ -284,6 +284,36 @@ def test_assessments_preserve_disagreement_and_separate_confidence_weight(
     assert R.list_assessments(con, fact_id=fact_id, namespace="work") == []
 
 
+def test_recall_annotates_fact_assessment_counts(tmp_path):
+    # Step 10: SDK recall fact hits carry supports/contradicts counts,
+    # absent when the fact has no such assessments.
+    memory = Memory(db_path=str(tmp_path / "annot.db"), embed_provider="hash")
+    episode_id = memory.store("observed outcome evidence", namespace="work")
+    fact_id = S.store_fact(
+        memory.con, "project", "claim", "annotated claim about outcomes",
+        source_episodes=[episode_id], namespace="work",
+    )
+    plain_id = S.store_fact(
+        memory.con, "project", "plain", "unannotated plain claim text",
+        namespace="work",
+    )
+    assert memory.assess(
+        "evidence", fact_id, episode_id, "derived_from", "evaluator-a",
+        verdict="supports", confidence=0.9, weight=0.5,
+    )
+    assert memory.assess(
+        "evidence", fact_id, episode_id, "derived_from", "evaluator-b",
+        verdict="contradicts", confidence=0.7, weight=0.6,
+    )
+    hits = memory.recall("annotated claim outcomes", namespace="work", k=5)
+    by_id = {h["ref_id"]: h for h in hits}
+    assert by_id[fact_id]["meta"]["assessments"] == {
+        "supports": 1,
+        "contradicts": 1,
+    }, by_id[fact_id]["meta"]
+    assert "assessments" not in by_id[plain_id]["meta"]
+
+
 def test_assessment_validation_and_namespace_gates(tmp_path):
     con = DB.connect(str(tmp_path / "assess2.db"), dim=64)
     episode_id = S.store_episode(con, "evidence", namespace="one")

@@ -13,6 +13,11 @@ from .embeddings import cosine
 from .store import clean_fact_value, normalize_fact_key
 
 
+LONG_VALUE_CHARS = 800  # beyond this a fact value embeds weakly (journal-in-fact-store)
+SUSPECT_KEY_MAX = 40  # key length above which it is likely a truncated slug
+SUSPECT_KEY_UNDERSCORES = 4  # underscore runs this high usually mean a sentence slug
+
+
 def _is_active(status: str | None) -> bool:
     return (status or "active") == "active"
 
@@ -69,6 +74,28 @@ def fact_audit(
         rec["id"]
         for rec in active
         if normalize_fact_key(rec["entity"], rec["key"]) != rec["key"]
+    ]
+    # Hygiene flags (read-only): very long values embed weakly and are
+    # usually journal entries stored as facts; slug-like keys are
+    # truncated-sentence accidents from extraction, not chosen keys.
+    long_values = sorted(
+        (
+            {
+                "id": rec["id"],
+                "entity": rec["entity"],
+                "key": rec["key"],
+                "chars": len(rec["value"] or ""),
+            }
+            for rec in active
+            if len(rec["value"] or "") > LONG_VALUE_CHARS
+        ),
+        key=lambda v: -v["chars"],
+    )
+    suspect_keys = [
+        {"id": rec["id"], "entity": rec["entity"], "key": rec["key"]}
+        for rec in active
+        if len(rec["key"] or "") > SUSPECT_KEY_MAX
+        or (rec["key"] or "").count("_") >= SUSPECT_KEY_UNDERSCORES
     ]
 
     # embed once, pairwise-compare (prod is ~51 facts, brute force fine)
@@ -142,6 +169,8 @@ def fact_audit(
         "same_key_dupes": same_key_dupes,
         "prefixed_values": prefixed_values,
         "prefixed_keys": prefixed_keys,
+        "long_values": long_values,
+        "suspect_keys": suspect_keys,
         "dead_fts_slots": dead_fts,
         "dead_vec_slots": dead_vec,
         "missing_vec_rows": missing_vec,
@@ -180,6 +209,21 @@ def audit_report(a: dict) -> str:
     if a["missing_vec_rows"]:
         lines.append(
             f"  missing vec rows: {len(a['missing_vec_rows'])} — run backfill-vecs"
+        )
+    long_values = a.get("long_values", [])
+    if long_values:
+        shown = ", ".join(f"{v['id']}({v['chars']})" for v in long_values[:10])
+        lines.append(
+            f"  long_values: {len(long_values)} >{LONG_VALUE_CHARS} chars "
+            f"(embeds weakly): {shown}"
+            f"{', …' if len(long_values) > 10 else ''}"
+        )
+    suspect_keys = a.get("suspect_keys", [])
+    if suspect_keys:
+        shown = ", ".join(f"{v['id']}[{v['key']}]" for v in suspect_keys[:10])
+        lines.append(
+            f"  suspect_keys: {len(suspect_keys)} slug-like keys: {shown}"
+            f"{', …' if len(suspect_keys) > 10 else ''}"
         )
     for label, ids in (
         ("prefixed_values", a.get("prefixed_values", [])),

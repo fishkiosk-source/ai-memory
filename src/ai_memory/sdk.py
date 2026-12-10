@@ -159,6 +159,8 @@ class Memory:
         namespace: str | None = None,
         since: float | None = None,
         until: float | None = None,
+        min_vec_sim: float | None = None,
+        min_lex: float | None = None,
     ) -> list[dict]:
         """Hybrid FTS + sqlite-vec + importance + recency + frequency rerank.
 
@@ -178,6 +180,8 @@ class Memory:
                 namespace=ns,
                 since=since,
                 until=until,
+                min_vec_sim=min_vec_sim,
+                min_lex=min_lex,
             )
             out = [dict(h.__dict__) for h in hits]
             if out:
@@ -206,6 +210,26 @@ class Memory:
                             }
                         except Exception:
                             pass
+                except Exception:
+                    pass
+                # Assessment annotation (Step 10): fact hits touching
+                # supports/contradicts assessments carry verdict counts
+                # so contested knowledge is visible at read time.
+                # Display-only; absent when no such assessments exist.
+                try:
+                    for hit in out:
+                        if hit.get("store") != "fact":
+                            continue
+                        rows = self.con.execute(
+                            "SELECT verdict, COUNT(*) AS n FROM fact_assessments "
+                            "WHERE verdict IN ('supports','contradicts') "
+                            "AND (fact_id=? OR (edge_kind='relation' AND other_id=?)) "
+                            "GROUP BY verdict",
+                            (hit["ref_id"], hit["ref_id"]),
+                        ).fetchall()
+                        counts = {r["verdict"]: int(r["n"]) for r in rows}
+                        if counts:
+                            hit["meta"] = {**(hit.get("meta") or {}), "assessments": counts}
                 except Exception:
                     pass
                 try:

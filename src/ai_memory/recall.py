@@ -178,9 +178,20 @@ def recall(
     namespace: str | None = None,
     since: float | None = None,
     until: float | None = None,
+    min_vec_sim: float | None = None,
+    min_lex: float | None = None,
 ) -> list[RecallHit]:
     """Hybrid recall. since/until are epoch bounds on row time
-    (episodes.ts, facts/procedures .updated). No DB writes."""
+    (episodes.ts, facts/procedures .updated). No DB writes.
+
+    Optional relevance gate (ambient consumers such as the plugin
+    briefing): when either threshold is set, a hit survives only if
+    vec_sim >= min_vec_sim OR lex >= min_lex (a None threshold disables
+    that channel). Measured on prod (docs/upgrade-plan.md Step 9):
+    vec_sim 0.30 / lex 0.40 keeps every known relevant bench hit and
+    the canonical zero-overlap paraphrase (vec 0.325, lex 0), while
+    dropping most novel-query noise. Explicit recall stays ungated.
+    """
     fts_rank: dict[tuple[str, str], float] = {}  # (store, id) -> bm25 saturation
     vec_sim: dict[tuple[str, str], float] = {}
     tokens = _query_tokens(query)
@@ -271,6 +282,12 @@ def recall(
             tokens, text
         )
         sim = vec_sim.get((store, ref_id), 0.0)
+        if min_vec_sim is not None or min_lex is not None:
+            if not (
+                (min_vec_sim is not None and sim >= min_vec_sim)
+                or (min_lex is not None and lex >= min_lex)
+            ):
+                continue
         score = (
             W_VEC * sim
             + W_FTS * lex

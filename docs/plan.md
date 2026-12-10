@@ -1,4 +1,4 @@
-# ai-memory plan of record — 2026-12-10 (rev 6, after v0.9.6)
+# ai-memory plan of record — 2026-12-10 (rev 7, after v0.9.7)
 
 Working plan for the agreed priorities. Rev 1 covered Track 1 (fact
 conflict/staleness) and Track 2 (procedure farming); both shipped in v0.9 /
@@ -16,7 +16,10 @@ dedupe, imperative-only paren-wrap mining, doctor prefixed reports,
 temporal/component hit meta) and the first T4.5 slice (`fact_assessments`,
 migration v3). Working detail and measured numbers live in
 `docs/upgrade-plan.md`; T2.2 stands revised — narrative `(part N)` wraps
-are episodes, not procedures.
+are episodes, not procedures. Rev 7 records v0.9.7: the measured
+relevance gate (ambient paths only), assessment annotation on hits, and
+doctor long-value/suspect-key flags, plus two measured no-builds
+(fact auto-link, entity/version extractors) detailed in the upgrade plan.
 
 ## Ground truth verified (supersedes earlier session claims)
 

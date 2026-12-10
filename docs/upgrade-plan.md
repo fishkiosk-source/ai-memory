@@ -198,6 +198,110 @@ be measured.
 - Done 2026-12-10. Steps 0, 2-7 complete; Step 1 skipped (Sam);
   Step 7 full memory-on/off runs deferred as a harness experiment.
 
+## Next queue — 2026-12-10 ideas (Steps 9-15)
+
+Sam approved this queue 2026-12-10 ("get to work"). Same ground rules
+and verify line as above. Release as v0.9.7 after the queue, if gates
+pass. Each step measures on a prod copy before building anything.
+
+### Step 9 — Relevance gate for automated briefing injection
+
+Motivation: the plugin injects top-3 hits into every prompt; novel
+queries return confident noise (known top-1 mean 0.647 vs novel 0.375,
+worst novel 0.508 on an irrelevant short fact).
+
+- [x] Measured first (2026-12-10, prod copy, ST): known relevant hits
+      vec 0.35-0.83 / lex 0.43-0.84; novel top-3 hits mostly vec<0.3
+      or lex<0.4. Anchor case found in `test_eval`: true paraphrase
+      "what theme does user like?" -> dark mode has vec 0.325, lex 0.0,
+      so X must be <=0.32. Chosen rule **vec_sim >= 0.30 OR lex >=
+      0.40**: sweep keeps known relevant 11/11, novel survivors 15->3.
+- [x] Implemented in Python (`recall`/`SDK.recall` `min_vec_sim`/
+      `min_lex`, MCP `memory_recall` params, CLI `--min-vec-sim`/
+      `--min-lex`; filtering inside selection so gated hits free slots).
+      Plugin passes the gate only on automated paths (briefing +
+      prompt hook); explicit `/recall` ungated. TS transpiles (bun
+      build); live plugin copy == repo HEAD, deploys via install.sh
+      at Step 15.
+- Verify: `test_recall_relevance_gate` (lex channel, vec channel with
+  zero overlap, impossible thresholds -> empty). Accepted risk:
+  ambient-only false rejects (a relevant hit under both thresholds is
+  dropped from injection; explicit recall still finds it).
+
+### Step 10 — Assessment annotation on fact hits
+
+- [x] `SDK.recall` fact hits touching supports/contradicts assessments
+      gain `meta["assessments"] = {supports: n, contradicts: n}`
+      (either-endpoint for relation kind; absent when none).
+      Display-only; ranking unchanged; direct `recall.py` callers
+      unaffected. Test: `test_recall_annotates_fact_assessment_counts`.
+
+### Step 11 — Auto-link direct facts to the best existing episode
+
+96/116 prod facts have no source; at least 21 contain an episode
+verbatim. Variant of the rejected Step 5 idea that creates no rows:
+
+- [x] Measured on a prod copy (2026-12-10, ST): best-episode cosine
+      per sourceless fact — >=0.9: 2/96, >=0.85: 3/96, >=0.8: 6/96,
+      >=0.7: 27/96. Eyeballs: the top 2 are verbatim duplicates
+      (0.993, 0.971); the 0.853 case is a topical sibling episode, NOT
+      a source — precision at 0.85 is 2/3 with 3% coverage. Timing
+      flaw too: at fact-store time the session episode usually does
+      not exist yet (auto-capture happens at idle), so store-time
+      linking would mostly miss or mislink.
+- [x] Decision: **do not build** auto-link. The measurement gate did
+      its job. Revisit only as a one-off backfill for >=0.95 verbatim
+      pairs if provenance gaps ever block a real task (2 facts today).
+
+### Step 12 — Doctor flags: long values + suspect keys
+
+- [x] `doctor facts` gains `long_values` (value >800 chars, with char
+      counts, longest first) and `suspect_keys` (key >40 chars or >=4
+      underscores). Report lines included; read-only.
+- Verify: `test_doctor_flags_long_values_and_suspect_keys`. Prod copy
+  counts 2026-12-10: long_values=38/116, suspect_keys=23 — samples are
+  exactly the expected slug accidents (`stage_1_scarcityselection_...`,
+  `recallforgetstatsconsolidate_...`). Guidance only; no rows changed.
+
+### Step 13 — Cleanup pass for wrap-fragment procedures
+
+68 `(part N)` fragment procedures remain from before Step 2.
+
+- [x] Copy first (2026-12-10): 68 targets forgotten, procedures
+      88->20 on the copy; `bench_prod` identical (top-1 10/12,
+      MRR 0.875, dup 0, same single known miss). No regression.
+- [x] Prod (2026-12-10): backup `memory.db.20261210-193802-050143.bak`
+      (--keep 14), then batch-forgot 71 wrap procedures (68 + 3 mined
+      since the audit) into trash (30d restore window). Procedures
+      now 22, wrap remaining 0. `bench_prod` on prod after cleanup:
+      unchanged 10/12, MRR 0.875, dup_pairs_top5=0.
+
+### Step 14 — Consolidator entity/version extractors
+
+Root cause of hand-stored long facts and garbage keys: `ATTR_RE` only
+understands "my X is Y", while session text says "Sam prefers...",
+"ai-memory is v0.9.6", "harness2 uses...".
+
+- [x] Replay over prod episodes on a copy (2026-12-10), net-new vs
+      current `extract()` only: `<name> is vX.Y.Z` = 0 hits;
+      bare `<name> vX.Y.Z` = 24 hits / 20 unique but precision fails
+      samples (`a_version`, verb-captured names, historical-version
+      churn through 11 superseded facts on backfill); release-framed
+      variant = 0. Preference patterns (sentence-initial, anywhere
+      Sam/User, possessive favorite) = 0 hits across three phrasings —
+      prod episodes simply do not contain preference statements;
+      preferences already live as directly-stored facts.
+- [x] Decision: **build nothing.** No pattern passed the clean-sample
+      gate. Version facts that matter are already hand-stored with
+      correct keys; a noisy extractor would recreate the garbage-key
+      problem Step 12 now flags.
+
+### Step 15 — Release v0.9.7
+
+- [ ] Full gates (hash+ST suite, both benches, doctor), bump version
+      before tagging, commit, push, tag, GitHub release last, MCP
+      reload + live verification (new meta keys / gate param serving).
+
 ## Deferred (decided, not now)
 
 - T1.4 staleness weighting in ranking — after Steps 3+4 give real data.

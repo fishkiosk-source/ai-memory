@@ -287,6 +287,21 @@ suite run locally.
 
 ## Changelog
 
+- **v0.9.7** *(released 2026-12-10)* — relevance gate and hit annotation,
+  from `docs/upgrade-plan.md` Steps 9–15. Recall gained an optional
+  relevance gate (`min_vec_sim`/`min_lex` on SDK/MCP/CLI): a hit survives
+  when `vec_sim >= 0.30` OR `lex >= 0.40` — swept on prod data to keep
+  every known relevant hit (including the zero-overlap paraphrase at vec
+  0.325) while dropping ~80% of novel-query noise hits. The OpenCode
+  plugin applies it on automated paths only (briefing + per-prompt
+  injection); explicit `/recall` is ungated. Fact hits now carry
+  `meta["assessments"] = {supports, contradicts}` counts when such
+  assessments exist, so contested knowledge is visible at read time.
+  `doctor facts` also flags `long_values` (>800 chars; 38 on prod) and
+  `suspect_keys` (slug-like keys; 23 on prod), read-only. Measured and
+  deliberately not built: fact auto-linking to episodes (precision/
+  coverage failed on a prod replay) and new consolidator
+  entity/version extractors (zero clean net-new facts in replay).
 - **v0.9.6** *(released 2026-12-10)* — audit fixes from measured prod data
   (`docs/upgrade-plan.md`). Fact writes normalize the rendered-line forms
   agents actually store (`entity.key = statement` values, entity-prefixed

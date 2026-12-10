@@ -65,6 +65,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="epoch or YYYY-MM-DD: only rows at/before this time",
     )
+    p.add_argument(
+        "--min-vec-sim",
+        type=float,
+        default=None,
+        help="relevance gate: keep hits with vec_sim >= this OR lex >= --min-lex",
+    )
+    p.add_argument(
+        "--min-lex",
+        type=float,
+        default=None,
+        help="relevance gate: keep hits with lex >= this OR vec_sim >= --min-vec-sim",
+    )
 
     p = sub.add_parser("forget", help="soft-delete rows matching id or text")
     p.add_argument("--ref-id", default=None)
@@ -163,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
             namespace=args.namespace,
             since=_parse_time(args.since),
             until=_parse_time(args.until),
+            min_vec_sim=args.min_vec_sim,
+            min_lex=args.min_lex,
         ):
             print(f"{h['score']:.3f} [{h['store']}] {h['text']}")
     elif args.cmd == "forget":

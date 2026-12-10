@@ -162,6 +162,30 @@ def test_doctor_flags_prefixed_values_and_keys(tmp_path):
     assert "prefixed_values" in rep and "prefixed_keys" in rep
 
 
+def test_doctor_flags_long_values_and_suspect_keys(tmp_path):
+    con, emb = _setup(tmp_path)
+    clean = S.store_fact(
+        con, "user", "editor", "nvim is the editor", vec=emb.embed("user editor nvim")
+    )
+    long_id = S.store_fact(
+        con, "project", "journal", "x" * 900, vec=emb.embed("project journal entry")
+    )
+    slug_id = S.store_fact(
+        con,
+        "learnings",
+        "stage_1_scarcityselection_experiment_done_12",
+        "experiment finished with seeded runs",
+        vec=emb.embed("learnings experiment finished seeded runs"),
+    )
+    out = doctor.fact_audit(con, embed_fn=emb.embed)
+    assert [v["id"] for v in out["long_values"]] == [long_id]
+    assert out["long_values"][0]["chars"] == 900
+    assert [v["id"] for v in out["suspect_keys"]] == [slug_id]
+    assert clean not in [v["id"] for v in out["long_values"]]
+    rep = doctor.audit_report(out)
+    assert "long_values" in rep and "suspect_keys" in rep
+
+
 def test_evidence_audit_distinguishes_active_trashed_missing_and_cross_namespace(
     tmp_path,
 ):

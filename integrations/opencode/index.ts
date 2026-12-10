@@ -257,14 +257,24 @@ export default Plugin.define({
     // load is paid long before the first prompt needs it.
     if (USE_MCP) void mem.start()
 
+    // Ambient relevance gate (upgrade-plan Step 9, measured on prod):
+    // keep a hit when vec_sim >= 0.30 OR lex >= 0.40. Keeps every known
+    // relevant bench hit and the canonical paraphrase (vec 0.325,
+    // lex 0), drops ~80% of novel-query noise. Automated paths only
+    // (briefing + prompt hook); explicit /recall stays ungated.
+    const AMBIENT_GATE = { min_vec_sim: 0.3, min_lex: 0.4 }
+
     /** Recall via the warm child, CLI fallback. Returns formatted lines. */
-    async function recallText(query: string, k: number, ns: string, budgetMs: number): Promise<{ text: string; src: string }> {
+    async function recallText(query: string, k: number, ns: string, budgetMs: number, gated = false): Promise<{ text: string; src: string }> {
       try {
-        const hits = (await mem.call("memory_recall", { query: clip(query, 300), k, namespace: ns }, budgetMs)) as Hit[]
+        const args = { query: clip(query, 300), k, namespace: ns, ...(gated ? AMBIENT_GATE : {}) }
+        const hits = (await mem.call("memory_recall", args, budgetMs)) as Hit[]
         return { text: fmtHits(hits ?? []), src: "mcp" }
       } catch (err) {
         trace({ hook: "recall", outcome: "fallback", err: String(err).slice(0, 120) })
-        const text = await cli(["recall", clip(query, 300), "-k", String(k), "--namespace", ns], budgetMs, ns).catch(() => "")
+        const cliArgs = ["recall", clip(query, 300), "-k", String(k), "--namespace", ns]
+        if (gated) cliArgs.push("--min-vec-sim", String(AMBIENT_GATE.min_vec_sim), "--min-lex", String(AMBIENT_GATE.min_lex))
+        const text = await cli(cliArgs, budgetMs, ns).catch(() => "")
         return { text, src: "cli" }
       }
     }
@@ -289,9 +299,9 @@ export default Plugin.define({
         const t0 = Date.now()
         // 3 parallel recalls: profile, decisions, procedures — all namespaced.
         const [profile, decisions, procs] = await Promise.all([
-          recallText("user profile and preferences", 3, defaultNs, 6000),
-          recallText("decisions made in this project", 3, defaultNs, 6000),
-          recallText("project procedures runbooks how to", 3, defaultNs, 6000),
+          recallText("user profile and preferences", 3, defaultNs, 6000, true),
+          recallText("decisions made in this project", 3, defaultNs, 6000, true),
+          recallText("project procedures runbooks how to", 3, defaultNs, 6000, true),
         ])
         const briefing = [profile.text, decisions.text, procs.text].map((s) => s.trim()).filter(Boolean).join("\n").slice(0, 4000)
         if (!briefing) {
@@ -339,7 +349,7 @@ export default Plugin.define({
           }
         }
         const t0 = Date.now()
-        const { text: hits, src } = await recallText(text, 3, defaultNs, 4000)
+        const { text: hits, src } = await recallText(text, 3, defaultNs, 4000, true)
         if (!hits) return
         // Prepend compact memory context; keep retry-safe (pure text transform).
         event.prompt.text = `[Relevant memory ns=${defaultNs}]\n${clip(hits, 1500)}\n\n${text}`

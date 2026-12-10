@@ -153,6 +153,44 @@ def test_recall_exposes_score_components_in_meta(tmp_path):
     assert top.meta["vec_sim"] == 0.0 and top.meta["lex"] > 0, top.meta
 
 
+def test_recall_relevance_gate(tmp_path):
+    # Step 9: optional OR gate on vec_sim/lex drops ambient noise hits
+    # while exact-token (lex) and paraphrase (vec) relevant hits pass.
+    from ai_memory import db as DB
+    from ai_memory import recall as R
+    from ai_memory import store as S
+    from ai_memory.embeddings import HashEmbedder
+
+    con = DB.connect(str(tmp_path / "gate.db"), dim=64)
+    emb = HashEmbedder(64)
+    exact_text = "gateprobe alpha beta gamma exact tokens in this row"
+    exact = S.store_episode(con, exact_text, vec=emb.embed(exact_text))
+    para_text = "user prefers dark themes in every application window"
+    para = S.store_episode(con, para_text, vec=emb.embed(para_text))
+    noise_text = "cooking recipes tomato basil pasta dinner notes"
+    S.store_episode(con, noise_text, vec=emb.embed(noise_text))
+
+    # Lex channel: exact-token query, no vector -> kept via lex alone.
+    hits = R.recall(con, "gateprobe alpha beta", 5, min_lex=0.3)
+    assert exact in {h.ref_id for h in hits}, [(h.ref_id, h.meta) for h in hits]
+    # Vec channel: zero lexical overlap query, vector identical to the
+    # paraphrase row -> kept via vec_sim alone, noise dropped.
+    hits = R.recall(
+        con,
+        "completely different wording entirely",
+        5,
+        qvec=emb.embed(para_text),
+        min_vec_sim=0.9,
+        min_lex=0.9,
+    )
+    assert [h.ref_id for h in hits] == [para], [(h.ref_id, h.meta) for h in hits]
+    # Impossible thresholds -> nothing survives (ambient path injects
+    # nothing instead of confident noise).
+    assert R.recall(con, "gateprobe alpha", 5, min_vec_sim=0.99, min_lex=0.99) == []
+    # No gate -> previous behavior (hits returned).
+    assert R.recall(con, "gateprobe alpha", 5)
+
+
 def test_fts_rank_uses_relevance_not_insertion_order(tmp_path):
     # v0.9.2: FTS query lacked ORDER BY bm25(), so rank 0 was the OLDEST row and
     # a brand-new exact match landed last in the FTS component (0.056 vs 1.0).

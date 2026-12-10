@@ -45,9 +45,19 @@ try:
         namespace: str | None = None,
         since: float | None = None,
         until: float | None = None,
+        min_vec_sim: float | None = None,
+        min_lex: float | None = None,
     ) -> list[dict]:
-        """Hybrid recall (sqlite-vec cosine + FTS + importance + recency + frequency). since/until are epoch bounds on row time."""
-        return mem.recall(query, k, namespace=namespace, since=since, until=until)
+        """Hybrid recall (sqlite-vec cosine + FTS + importance + recency + frequency). since/until are epoch bounds on row time. Optional relevance gate: keep hits with vec_sim >= min_vec_sim OR lex >= min_lex (ambient consumers; explicit recall omit)."""
+        return mem.recall(
+            query,
+            k,
+            namespace=namespace,
+            since=since,
+            until=until,
+            min_vec_sim=min_vec_sim,
+            min_lex=min_lex,
+        )
 
     @mcp.tool()
     def memory_recent(limit: int = 5, namespace: str | None = None) -> list[dict]:
