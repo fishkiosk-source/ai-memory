@@ -140,6 +140,28 @@ def test_doctor_clean_db_no_conflicts(tmp_path):
     assert out["same_key_dupes"] == []
 
 
+def test_doctor_flags_prefixed_values_and_keys(tmp_path):
+    con, emb = _setup(tmp_path)
+    clean = S.store_fact(
+        con, "user", "editor", "nvim is the editor", vec=emb.embed("user editor nvim")
+    )
+    legacy = S.store_fact(
+        con, "user", "shell", "zsh is the shell", vec=emb.embed("user shell zsh")
+    )
+    # Simulate a pre-normalization row: write path would clean this today.
+    con.execute(
+        "UPDATE facts SET key='user.shell', value='user.shell = zsh is the shell' WHERE id=?",
+        (legacy,),
+    )
+    con.commit()
+    out = doctor.fact_audit(con, embed_fn=emb.embed)
+    assert out["prefixed_values"] == [legacy]
+    assert out["prefixed_keys"] == [legacy]
+    assert clean not in out["prefixed_values"]
+    rep = doctor.audit_report(out)
+    assert "prefixed_values" in rep and "prefixed_keys" in rep
+
+
 def test_evidence_audit_distinguishes_active_trashed_missing_and_cross_namespace(
     tmp_path,
 ):
@@ -181,6 +203,8 @@ def test_evidence_audit_distinguishes_active_trashed_missing_and_cross_namespace
         "missing_typed_endpoints": 0,
         "trashed_typed_edges": 1,
         "cross_namespace_typed_edges": 0,
+        "assessments": 0,
+        "orphan_assessments": 0,
     }
 
 

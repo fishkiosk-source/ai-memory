@@ -23,10 +23,22 @@ def test_paren_items_four_numbered():
 
 
 def test_extract_returns_multiple_procs_for_wrap():
+    # Narrative session wraps are NOT procedures: they stay episodes.
+    # Measured on prod 2026-12-10: 68/69 wrap items were narrative
+    # fragments with 0/68 ever reused as procedures.
     procs = extract(SESS_WRAP)["procedures"]
-    assert len(procs) >= 4, f"wrap should mine >=4 procs, got {len(procs)}"
-    assert any("(part 1)" in t for t, _ in procs)
-    assert any("(part 4)" in t for t, _ in procs)
+    assert not any("(part " in t for t, _ in procs), procs
+
+
+def test_extract_mines_imperative_paren_wrap():
+    t = (
+        "Deploy steps: (1) run uv sync to install the package into the venv "
+        "(2) copy the example config over the real config file "
+        "(3) restart the service and check the health endpoint afterwards"
+    )
+    procs = extract(t)["procedures"]
+    assert any("(part 1)" in trig and "uv sync" in steps for trig, steps in procs), procs
+    assert any("(part 3)" in trig and "restart" in steps for trig, steps in procs), procs
 
 
 def test_paren_items_rejects_no_sequence():
@@ -59,8 +71,8 @@ def test_explicit_proc_still_short_circuits():
 
 
 def test_proc_cap_six():
-    t = "Session double wrap: " + " ".join(
-        f"({i}) item number {i} carefully padded to exceed twenty characters long"
+    t = "Deploy double wrap: " + " ".join(
+        f"({i}) run step {i} carefully padded to exceed twenty characters long"
         for i in range(1, 9)
     )
     out = extract(t)

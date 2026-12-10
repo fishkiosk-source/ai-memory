@@ -89,6 +89,8 @@ def test_http_tools_and_roundtrip(server):
                 "memory_doctor_evidence",
                 "memory_explain_fact",
                 "memory_supersede",
+                "memory_assess",
+                "memory_list_assessments",
             }, [t.name for t in tools]
             r = await c.call_tool(
                 "memory_store", {"text": "HTTP test: deploy freeze on Fridays"}

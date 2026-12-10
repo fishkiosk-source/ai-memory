@@ -85,6 +85,74 @@ def test_maintenance_prunes_access_log(tmp_path):
     assert left == 0, (out, left)
 
 
+def test_recall_suppresses_cross_store_near_duplicate(tmp_path):
+    # The same statement stored as an episode and again as a fact (the
+    # consolidator/agent duplicate shape) must not burn two top-k slots:
+    # one copy survives and the next distinct row fills the result.
+    from ai_memory import db as DB
+    from ai_memory import recall as R
+    from ai_memory import store as S
+
+    con = DB.connect(str(tmp_path / "dedupe.db"), dim=64)
+    dup_text = (
+        "vaultprobe docs vault location is /home/llm/docs with opencode "
+        "and harness2 material stored there for reference"
+    )
+    ep_id = S.store_episode(con, dup_text)
+    fact_id = S.store_fact(con, "user", "vaultprobe", dup_text)
+    distinct_id = S.store_episode(
+        con, "vaultprobe unrelated cooking recipes and kitchen timer notes"
+    )
+    hits = R.recall(con, "vaultprobe docs vault location", 2)
+    ids = [h.ref_id for h in hits]
+    assert len(ids) == 2, [(h.store, h.text) for h in hits]
+    assert {ep_id, fact_id} & set(ids) and not {ep_id, fact_id} <= set(ids), ids
+    assert distinct_id in ids, ids
+
+
+def test_recall_keeps_competing_facts_visible(tmp_path):
+    # T4.4 guard: dedupe is cross-store only. Two similar facts under
+    # different keys both stay in recall for owner review (doctor flags them).
+    from ai_memory import db as DB
+    from ai_memory import recall as R
+    from ai_memory import store as S
+
+    con = DB.connect(str(tmp_path / "keepfacts.db"), dim=64)
+    a = S.store_fact(
+        con, "user", "compete-a", "competeprobe measured final result alpha beta gamma"
+    )
+    b = S.store_fact(
+        con, "user", "compete-b", "competeprobe measured final result alpha beta gamma"
+    )
+    hits = R.recall(con, "competeprobe measured final", 5)
+    assert {a, b} <= {h.ref_id for h in hits}
+
+
+def test_recall_exposes_score_components_in_meta(tmp_path):
+    # T4.6 calibration slice: hits carry vec_sim/lex so consumers can
+    # tell relevance from importance/frequency. Ranking unchanged.
+    m = _mem(tmp_path)
+    m.store("componentprobe the exact answer lives here", namespace="comp")
+    hits = m.recall("componentprobe exact answer", namespace="comp", k=3)
+    assert hits, "no hits"
+    meta = hits[0]["meta"]
+    assert meta["lex"] > 0, meta  # exact-token hit earns lexical score
+    assert 0.0 <= meta["vec_sim"] <= 1.0, meta
+    # Temporal meta from Step 3 coexists with components.
+    assert "stale" in meta and "access_count" in meta, meta
+    # Direct recall without a query vector reports vec_sim 0.0 honestly.
+    from ai_memory import db as DB
+    from ai_memory import recall as R
+
+    con = DB.connect(str(tmp_path / "comp.db"), dim=64)
+    from ai_memory import store as S
+
+    fid = S.store_fact(con, "user", "answer", "componentprobe exact answer text")
+    direct = R.recall(con, "componentprobe exact", 3)
+    top = next(h for h in direct if h.ref_id == fid)
+    assert top.meta["vec_sim"] == 0.0 and top.meta["lex"] > 0, top.meta
+
+
 def test_fts_rank_uses_relevance_not_insertion_order(tmp_path):
     # v0.9.2: FTS query lacked ORDER BY bm25(), so rank 0 was the OLDEST row and
     # a brand-new exact match landed last in the FTS component (0.056 vs 1.0).

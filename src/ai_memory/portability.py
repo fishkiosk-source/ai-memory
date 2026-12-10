@@ -14,6 +14,7 @@ TABLES = (
     "procedures",
     "fact_evidence",
     "fact_relations",
+    "fact_assessments",
 )
 
 
@@ -86,6 +87,16 @@ def export_db(con: sqlite3.Connection, path: str) -> dict:
                     if src_ns is None or src_ns != dst_ns or src_ns != edge_ns:
                         edges_pruned += 1
                         continue
+                elif tbl == "fact_assessments":
+                    fact_ns = fact_namespaces.get(row["fact_id"])
+                    if row.get("edge_kind") == "relation":
+                        other_ns = fact_namespaces.get(row["other_id"])
+                    else:
+                        other_ns = episode_namespaces.get(row["other_id"])
+                    edge_ns = row.get("ns") or "default"
+                    if fact_ns is None or fact_ns != other_ns or fact_ns != edge_ns:
+                        edges_pruned += 1
+                        continue
                 f.write(json.dumps({"table": tbl, "row": row}) + "\n")
                 n += 1
             counts[tbl] = n
@@ -118,7 +129,7 @@ def import_db(con: sqlite3.Connection, path: str, embed_fn=None) -> dict:
             tbl, row = obj["table"], obj["row"]
             if tbl not in TABLES:
                 continue
-            if tbl in ("fact_evidence", "fact_relations"):
+            if tbl in ("fact_evidence", "fact_relations", "fact_assessments"):
                 pending_edges.append((tbl, row))
                 continue
             cols = ", ".join(row.keys())
@@ -165,7 +176,15 @@ def import_db(con: sqlite3.Connection, path: str, embed_fn=None) -> dict:
         for r in con.execute("SELECT id, ns FROM facts").fetchall()
     }
     for tbl, edge in pending_edges:
-        if tbl == "fact_evidence":
+        if tbl == "fact_assessments":
+            fact_ns = fact_namespaces.get(edge.get("fact_id"))
+            if edge.get("edge_kind") == "relation":
+                other_ns = fact_namespaces.get(edge.get("other_id"))
+            else:
+                other_ns = episode_namespaces.get(edge.get("other_id"))
+            edge_ns = edge.get("ns") or "default"
+            valid = fact_ns is not None and fact_ns == other_ns and fact_ns == edge_ns
+        elif tbl == "fact_evidence":
             fact_ns = fact_namespaces.get(edge.get("fact_id"))
             episode_ns = episode_namespaces.get(edge.get("episode_id"))
             edge_ns = edge.get("ns") or "default"

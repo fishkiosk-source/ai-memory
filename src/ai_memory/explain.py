@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from .store import clean_fact_value, normalize_fact_key
+
 MAX_EXPLAIN_LIMIT = 25
 EPISODE_TEXT_LIMIT = 2000
 FACT_VALUE_LIMIT = 1000
@@ -124,8 +126,10 @@ def explain_fact(
                 "other_fact": {
                     "id": row["other_id"],
                     "entity": row["other_entity"],
-                    "key": row["other_key"],
-                    "value": other_value,
+                    "key": normalize_fact_key(row["other_entity"], row["other_key"]),
+                    "value": clean_fact_value(
+                        row["other_entity"], row["other_key"], other_value
+                    ),
                     "value_truncated": value_truncated,
                     "confidence": row["other_confidence"],
                     "updated": row["other_updated"],
@@ -133,6 +137,26 @@ def explain_fact(
                 },
             }
         )
+
+    # Relation-level assessments (T4.5 slice): every evaluator's verdict
+    # on links touching this fact, disagreement preserved as separate
+    # rows. Soft-deleted endpoints are hidden, as with evidence above.
+    assessment_rows = con.execute(
+        "SELECT a.edge_kind,a.fact_id,a.other_id,a.relation,a.verdict,"
+        "a.evaluator,a.confidence,a.weight,a.context,a.created_at "
+        "FROM fact_assessments a "
+        "WHERE a.ns=? AND (a.fact_id=? OR (a.edge_kind='relation' AND a.other_id=?)) "
+        "AND ((a.edge_kind='evidence' AND EXISTS "
+        "(SELECT 1 FROM episodes e WHERE e.id=a.other_id "
+        "AND COALESCE(e.ns,'default')=a.ns)) "
+        "OR (a.edge_kind='relation' AND EXISTS "
+        "(SELECT 1 FROM facts f WHERE f.id=a.fact_id) AND EXISTS "
+        "(SELECT 1 FROM facts f2 WHERE f2.id=a.other_id))) "
+        "ORDER BY a.created_at DESC,a.evaluator,a.relation LIMIT ?",
+        (namespace, ref_id, ref_id, limit + 1),
+    ).fetchall()
+    assessments_truncated = len(assessment_rows) > limit
+    assessments = [dict(r) for r in assessment_rows[:limit]]
 
     fact_value, fact_value_truncated = _clip(
         fact["value"], FACT_VALUE_LIMIT, bool(fact["value_truncated"])
@@ -142,8 +166,8 @@ def explain_fact(
         "fact": {
             "id": fact["id"],
             "entity": fact["entity"],
-            "key": fact["key"],
-            "value": fact_value,
+            "key": normalize_fact_key(fact["entity"], fact["key"]),
+            "value": clean_fact_value(fact["entity"], fact["key"], fact_value),
             "value_truncated": fact_value_truncated,
             "confidence": fact["confidence"],
             "importance": fact["importance"],
@@ -154,9 +178,11 @@ def explain_fact(
         },
         "evidence": evidence,
         "fact_relations": relations,
+        "assessments": assessments,
         "truncated": {
             "evidence": evidence_truncated,
             "fact_relations": relations_truncated,
+            "assessments": assessments_truncated,
         },
         "limit_per_section": limit,
     }

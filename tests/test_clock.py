@@ -52,6 +52,30 @@ def test_recall_logs_access_without_mutating_content():
     assert h2[0]["score"] >= h1[0]["score"], (h1[0], h2[0])
 
 
+def test_recall_hits_carry_temporal_meta():
+    # Step 3: hits carry added/last_checked/access_count/stale in meta,
+    # computed pre-bump (prior recalls only), never in the text itself.
+    m = Memory(db_path=tempfile.mktemp(suffix=".db"), embed_provider="hash")
+    eid = m.store("temporalmeta probe episode body", namespace="clk")
+    backdated = time.time() - 10 * 86400
+    m.con.execute("UPDATE episodes SET ts=? WHERE id=?", (backdated, eid))
+    m.con.commit()
+    first = m.recall("temporalmeta probe", namespace="clk")
+    assert first, "no hits"
+    meta1 = first[0]["meta"]
+    assert meta1["added_at"] == backdated, meta1
+    assert meta1["access_count"] == 0, meta1  # this call not logged yet
+    assert meta1["stale"] is True, meta1  # created 10d ago, never accessed
+    between = time.time()
+    second = m.recall("temporalmeta probe", namespace="clk")
+    meta2 = second[0]["meta"]
+    assert meta2["access_count"] == 1, meta2  # exactly the first recall
+    assert meta2["last_checked_at"] <= between, meta2
+    assert meta2["last_checked_at"] > backdated, meta2
+    assert meta2["stale"] is False, meta2
+    assert "_clock" not in second[0]["text"]
+
+
 def test_temporal_summary():
     m = Memory(db_path=tempfile.mktemp(suffix=".db"), embed_provider="hash")
     m.store("Remember: temporal probe", namespace="clk")

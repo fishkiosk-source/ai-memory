@@ -8,6 +8,8 @@ import time
 
 EVIDENCE_RELATIONS = frozenset({"derived_from", "supports", "contradicts"})
 FACT_RELATIONS = frozenset({"supersedes", "contradicts", "derived_from"})
+ASSESSMENT_KINDS = frozenset({"evidence", "relation"})
+_RELATIONS_BY_KIND = {"evidence": EVIDENCE_RELATIONS, "relation": FACT_RELATIONS}
 
 
 def _namespace(con: sqlite3.Connection, table: str, ref_id: str) -> str | None:
@@ -96,6 +98,117 @@ def add_fact_relation(
     return cur.rowcount > 0
 
 
+def _check_probability(name: str, value: float | None) -> None:
+    if value is not None and not (0.0 <= value <= 1.0):
+        raise ValueError(f"{name} must be within [0, 1], got {value}")
+
+
+def add_assessment(
+    con: sqlite3.Connection,
+    edge_kind: str,
+    fact_id: str,
+    other_id: str,
+    relation: str,
+    evaluator: str,
+    verdict: str | None = None,
+    confidence: float | None = None,
+    weight: float | None = None,
+    context: str = "",
+) -> bool:
+    """Record one evaluator's assessment of a fact<->episode/fact link.
+
+    `confidence` is classification confidence (how sure the evaluator is
+    the link verdict is right); `weight` is evidential weight
+    (reliability/relevance/independence of the endpoint). They are kept
+    separate on purpose. Assessments are keyed by evaluator+context, so
+    competing evaluators coexist (disagreement preserved, never merged);
+    the same evaluator re-assessing the same context replaces their row.
+    Returns False when an endpoint is missing or namespaces differ,
+    matching add_fact_evidence/add_fact_relation.
+    """
+    if edge_kind not in ASSESSMENT_KINDS:
+        raise ValueError(f"invalid assessment edge_kind: {edge_kind}")
+    allowed = _RELATIONS_BY_KIND[edge_kind]
+    if relation not in allowed:
+        raise ValueError(f"invalid {edge_kind} relation: {relation}")
+    verdict = verdict or relation
+    if verdict not in allowed | {"uncertain"}:
+        raise ValueError(f"invalid {edge_kind} verdict: {verdict}")
+    _check_probability("confidence", confidence)
+    _check_probability("weight", weight)
+    if edge_kind == "evidence":
+        fact_ns = _namespace(con, "facts", fact_id)
+        other_ns = _namespace(con, "episodes", other_id)
+    else:
+        fact_ns = _namespace(con, "facts", fact_id)
+        other_ns = _namespace(con, "facts", other_id)
+    if fact_ns is None or other_ns is None or fact_ns != other_ns:
+        return False
+    con.execute(
+        "INSERT OR REPLACE INTO fact_assessments"
+        "(edge_kind,fact_id,other_id,relation,evaluator,verdict,context,"
+        "confidence,weight,created_at,ns) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            edge_kind,
+            fact_id,
+            other_id,
+            relation,
+            evaluator,
+            verdict,
+            context,
+            confidence,
+            weight,
+            time.time(),
+            fact_ns,
+        ),
+    )
+    return True
+
+
+def list_assessments(
+    con: sqlite3.Connection,
+    fact_id: str | None = None,
+    other_id: str | None = None,
+    relation: str | None = None,
+    edge_kind: str | None = None,
+    namespace: str | None = None,
+    limit: int = 25,
+) -> list[dict]:
+    """List assessments, newest first, optionally scoped to one fact.
+
+    With only `fact_id`, returns assessments where the fact is either
+    endpoint: evidence assessments of the fact, outgoing relation
+    assessments sourced at the fact, and incoming relation assessments
+    targeting it. That is the disagreement-preserving view explain uses.
+    """
+    clauses: list[str] = []
+    args: list = []
+    if namespace is not None:
+        clauses.append("ns=?")
+        args.append(namespace)
+    if edge_kind is not None:
+        clauses.append("edge_kind=?")
+        args.append(edge_kind)
+    if relation is not None:
+        clauses.append("relation=?")
+        args.append(relation)
+    if fact_id is not None and other_id is not None:
+        clauses.append("fact_id=? AND other_id=?")
+        args.extend([fact_id, other_id])
+    elif fact_id is not None:
+        clauses.append("(fact_id=? OR (edge_kind='relation' AND other_id=?))")
+        args.extend([fact_id, fact_id])
+    elif other_id is not None:
+        clauses.append("other_id=?")
+        args.append(other_id)
+    q = "SELECT * FROM fact_assessments"
+    if clauses:
+        q += " WHERE " + " AND ".join(clauses)
+    q += " ORDER BY created_at DESC, evaluator LIMIT ?"
+    args.append(max(1, min(100, int(limit))))
+    return [dict(r) for r in con.execute(q, tuple(args)).fetchall()]
+
+
 def remove_episode_links(con: sqlite3.Connection, episode_ids: set[str]) -> int:
     if not episode_ids:
         return 0
@@ -108,6 +221,11 @@ def remove_episode_links(con: sqlite3.Connection, episode_ids: set[str]) -> int:
             f"DELETE FROM fact_evidence WHERE episode_id IN ({qs})", tuple(batch)
         )
         removed += cur.rowcount
+        removed += con.execute(
+            f"DELETE FROM fact_assessments "
+            f"WHERE edge_kind='evidence' AND other_id IN ({qs})",
+            tuple(batch),
+        ).rowcount
     return removed
 
 
@@ -126,6 +244,11 @@ def remove_fact_links(con: sqlite3.Connection, fact_ids: set[str]) -> int:
         removed += con.execute(
             f"DELETE FROM fact_relations WHERE src_fact_id IN ({qs}) "
             f"OR dst_fact_id IN ({qs})",
+            (*args, *args),
+        ).rowcount
+        removed += con.execute(
+            f"DELETE FROM fact_assessments WHERE fact_id IN ({qs}) "
+            f"OR (edge_kind='relation' AND other_id IN ({qs}))",
             (*args, *args),
         ).rowcount
     return removed

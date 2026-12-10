@@ -121,6 +121,60 @@ def _paren_items(text: str) -> list[tuple[int, str]]:
     return items
 
 
+# Paren-wrap items are mined as procedures only when they read as
+# instructions. Measured on prod episodes (2026-12-10 replay): 69 wrap
+# items, 68 narrative session-summary fragments ("tg-relay acked updates
+# BEFORE processing...") with mid-sentence triggers and 0/68 ever reused,
+# 1 imperative-looking. Narrative wraps remain available as episodes;
+# they were never procedures.
+IMPERATIVE_STARTS = (
+    "run",
+    "copy",
+    "install",
+    "use",
+    "set",
+    "check",
+    "restart",
+    "start",
+    "stop",
+    "enable",
+    "disable",
+    "add",
+    "remove",
+    "create",
+    "update",
+    "bump",
+    "tag",
+    "push",
+    "commit",
+    "clone",
+    "pull",
+    "export",
+    "open",
+    "click",
+    "type",
+    "write",
+    "read",
+    "verify",
+    "reload",
+    "kill",
+    "allow",
+    "first",
+    "then",
+    "how to",
+)
+
+
+def _is_imperative_item(body: str) -> bool:
+    t = (body or "").strip()
+    low = t.lower()
+    if any(low.startswith(v + " ") or low == v for v in IMPERATIVE_STARTS):
+        return True
+    if "`" in t and ("run" in low or "uv " in low or "systemctl" in low):
+        return True
+    return bool(IMPERATIVE_SEQ_RE.search(t))
+
+
 def _dedupe_procs(procs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """First occurrence wins; keyed on trigger head + steps head."""
     seen, out = set(), []
@@ -178,18 +232,22 @@ def extract(text: str) -> dict:
         procs.append((trigger, m.group(1).strip()))
 
     paren_hits = _paren_items(t)
+    paren_mined = False
     if paren_hits:
         # trigger: text right before the first "(1)" if useful, else "wrap items"
         first_pos = t.find("(1)")
         trigger = _trigger_before(t, first_pos, "wrap items")
         for n, body in paren_hits:
+            if not _is_imperative_item(body):
+                continue
             procs.append((f"{trigger} (part {n})"[:120], body))
+            paren_mined = True
 
     m = NUMBERED_LIST_RE.search(t)
     if m:
         trigger = _trigger_before(t, m.start(), "numbered steps")
         procs.append((trigger, m.group(0).strip()[:400]))
-    elif not paren_hits:
+    elif not paren_mined:
         m = FIRST_THEN_RE.search(t)
         if m:
             trigger = _trigger_before(t, m.start(), "first-then chain")

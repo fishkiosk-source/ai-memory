@@ -75,7 +75,11 @@ def test_explain_returns_contextual_evidence_and_both_version_directions(tmp_pat
         "when Y is absent",
     }
     assert all(edge["episode"]["id"] != unrelated_id for edge in current["evidence"])
-    assert current["truncated"] == {"evidence": False, "fact_relations": False}
+    assert current["truncated"] == {
+        "evidence": False,
+        "fact_relations": False,
+        "assessments": False,
+    }
     assert current["fact_relations"][0]["relation"] == "supersedes"
     assert current["fact_relations"][0]["direction"] == "outgoing"
     assert current["fact_relations"][0]["other_fact"]["id"] == old_id
@@ -129,3 +133,34 @@ def test_explain_caps_episode_and_fact_text(tmp_path):
     assert result["fact"]["value_truncated"] is True
     assert len(result["evidence"][0]["episode"]["text"]) == 2000
     assert result["evidence"][0]["episode"]["text_truncated"] is True
+
+
+def test_explain_surfaces_assessments_with_disagreement(tmp_path):
+    # T4.5 slice: assessments appear as their own bounded section,
+    # competing evaluators side by side, confidence != weight.
+    m = _memory(tmp_path)
+    episode_id = m.store("Observed outcome supporting the claim.", namespace="work")
+    fact_id = S.store_fact(
+        m.con,
+        "project",
+        "claim",
+        "the claim under assessment",
+        source_episodes=[episode_id],
+        namespace="work",
+    )
+    assert m.assess(
+        "evidence", fact_id, episode_id, "derived_from", "evaluator-a",
+        verdict="supports", confidence=0.9, weight=0.3,
+    )
+    assert m.assess(
+        "evidence", fact_id, episode_id, "derived_from", "evaluator-b",
+        verdict="contradicts", confidence=0.5, weight=0.8,
+    )
+    result = m.explain_fact(fact_id, namespace="work", limit=10)
+    by_eval = {a["evaluator"]: a for a in result["assessments"]}
+    assert by_eval["evaluator-a"]["verdict"] == "supports"
+    assert (by_eval["evaluator-a"]["confidence"], by_eval["evaluator-a"]["weight"]) == (0.9, 0.3)
+    assert by_eval["evaluator-b"]["verdict"] == "contradicts"
+    assert result["truncated"]["assessments"] is False
+    listed = m.list_assessments(fact_id=fact_id, namespace="work")
+    assert len(listed) == 2

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 import random
+import re
 import sqlite3
 import time
 
@@ -18,6 +19,53 @@ def _nid(prefix: str = "mem") -> str:
 # Procedure-only semantic dedupe threshold (T2.4). Fact similarity is diagnostic,
 # not enough to supersede a fact with a different key; see doctor.fact_audit.
 PROC_MERGE_SIM = 0.90  # procedure near-duplicate trigger+steps → merge
+
+
+def normalize_fact_key(entity: str, key: str) -> str:
+    """Strip a redundant ``<entity>.`` prefix from a fact key.
+
+    Agents often store key="user.name" with entity="user" (rendered later as
+    user.user.name). Normalizing at write time makes such a store land on the
+    same (entity, key) row as the clean form instead of a second parallel fact.
+    """
+    cleaned = (key or "").strip()
+    ent = (entity or "").strip()
+    if ent and cleaned.lower().startswith(ent.lower() + "."):
+        stripped = cleaned[len(ent) + 1 :].strip()
+        if stripped:
+            return stripped
+    return cleaned
+
+
+def clean_fact_value(entity: str, key: str, value: str) -> str:
+    """Strip a leading ``entity.key =`` / ``key =`` prefix from a fact value.
+
+    Agents frequently store the whole rendered line ("project.bot-status =
+    CLOSED ...") as the value for entity=project, key=bot-status, so recall
+    renders it twice ("project.bot-status = project.bot-status = CLOSED ...").
+    Only a prefix at the very start of the value is stripped, repeatedly, so
+    double-prefixed legacy values clean up at read time too.
+    """
+    if value is None:
+        return value
+    ent = (entity or "").strip()
+    nkey = normalize_fact_key(entity, key)
+    patterns: list[str] = []
+    if ent and nkey:
+        patterns.append(re.escape(ent) + r"\." + re.escape(nkey))
+    if nkey:
+        patterns.append(re.escape(nkey))
+    # A different entity's prefix (entity=user, value="project.x = ...") is
+    # still a rendered fact line, not statement content.
+    patterns.append(r"[A-Za-z][\w\-]*\.[A-Za-z][\w\-]*")
+    prefix_re = re.compile(r"\s*(?:" + "|".join(patterns) + r")\s*=\s*", re.I)
+    out = value
+    for _ in range(3):
+        m = prefix_re.match(out)
+        if not m:
+            break
+        out = out[m.end() :]
+    return out
 
 
 def _is_active(status: str | None) -> bool:
@@ -158,6 +206,9 @@ def store_fact(
     namespace: str = "default",
 ) -> str:
     source_episodes = source_episodes or []
+    entity = (entity or "").strip()
+    key = normalize_fact_key(entity, key)
+    value = clean_fact_value(entity, key, value)
     imp = salience.score(f"{entity} {key} {value}", "fact", importance)
     ts = time.time()
     row = con.execute(

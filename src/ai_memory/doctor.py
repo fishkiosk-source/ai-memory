@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 from .embeddings import cosine
+from .store import clean_fact_value, normalize_fact_key
 
 
 def _is_active(status: str | None) -> bool:
@@ -54,6 +55,21 @@ def fact_audit(
             active.append(rec)
         else:
             superseded_rows.append(rec)
+
+    # Write-format hygiene (read-only): rows stored as a rendered fact line
+    # ("entity.key = statement" as the value, or key="entity.key"). The write
+    # path normalizes new stores and recall cleans at read time; this report
+    # is how legacy rows get found for an owner-verdict cleanup.
+    prefixed_values = [
+        rec["id"]
+        for rec in active
+        if clean_fact_value(rec["entity"], rec["key"], rec["value"]) != rec["value"]
+    ]
+    prefixed_keys = [
+        rec["id"]
+        for rec in active
+        if normalize_fact_key(rec["entity"], rec["key"]) != rec["key"]
+    ]
 
     # embed once, pairwise-compare (prod is ~51 facts, brute force fine)
     if embed_fn is not None:
@@ -124,6 +140,8 @@ def fact_audit(
         "superseded": len(superseded_rows),
         "conflicts": conflicts,
         "same_key_dupes": same_key_dupes,
+        "prefixed_values": prefixed_values,
+        "prefixed_keys": prefixed_keys,
         "dead_fts_slots": dead_fts,
         "dead_vec_slots": dead_vec,
         "missing_vec_rows": missing_vec,
@@ -163,6 +181,16 @@ def audit_report(a: dict) -> str:
         lines.append(
             f"  missing vec rows: {len(a['missing_vec_rows'])} — run backfill-vecs"
         )
+    for label, ids in (
+        ("prefixed_values", a.get("prefixed_values", [])),
+        ("prefixed_keys", a.get("prefixed_keys", [])),
+    ):
+        if ids:
+            lines.append(
+                f"  {label}: {len(ids)} {', '.join(ids[:10])}"
+                f"{', …' if len(ids) > 10 else ''}"
+                " — value/key repeats the entity prefix (see store normalization)"
+            )
     return "\n".join(lines)
 
 
@@ -302,6 +330,29 @@ def evidence_audit(con: sqlite3.Connection, namespace: str | None = None) -> dic
             if src_is_trashed or dst_is_trashed:
                 trashed_typed_edges += 1
 
+    # T4.5 assessments: count scoped rows and flag orphans whose endpoint
+    # exists neither live nor in trash (purge cleanup should prevent
+    # these; doctor reports rather than repairs).
+    assessments = 0
+    orphan_assessments = 0
+    for a in con.execute(
+        "SELECT edge_kind, fact_id, other_id, ns FROM fact_assessments"
+    ):
+        if namespace is not None and (a["ns"] or "default") != namespace:
+            continue
+        assessments += 1
+        fact_alive = a["fact_id"] in fact_namespaces or a["fact_id"] in trashed_facts
+        if a["edge_kind"] == "evidence":
+            other_alive = (
+                a["other_id"] in episodes or a["other_id"] in trashed_episodes
+            )
+        else:
+            other_alive = (
+                a["other_id"] in fact_namespaces or a["other_id"] in trashed_facts
+            )
+        if not (fact_alive and other_alive):
+            orphan_assessments += 1
+
     return {
         "namespace": namespace or "all",
         "facts": len(selected),
@@ -318,6 +369,8 @@ def evidence_audit(con: sqlite3.Connection, namespace: str | None = None) -> dic
         "missing_typed_endpoints": missing_typed_endpoints,
         "trashed_typed_edges": trashed_typed_edges,
         "cross_namespace_typed_edges": cross_namespace_typed_edges,
+        "assessments": assessments,
+        "orphan_assessments": orphan_assessments,
     }
 
 
@@ -336,5 +389,7 @@ def evidence_audit_report(a: dict) -> str:
         f"fact_relations={a['typed_fact_relations']} "
         f"missing_edge_endpoints={a['missing_typed_endpoints']} "
         f"trashed_edges={a['trashed_typed_edges']} "
-        f"cross_namespace_edges={a['cross_namespace_typed_edges']}"
+        f"cross_namespace_edges={a['cross_namespace_typed_edges']} "
+        f"assessments={a.get('assessments', 0)} "
+        f"orphan_assessments={a.get('orphan_assessments', 0)}"
     )

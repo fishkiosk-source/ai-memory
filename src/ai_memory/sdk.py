@@ -181,6 +181,33 @@ class Memory:
             )
             out = [dict(h.__dict__) for h in hits]
             if out:
+                # Temporal meta per hit (Step 3 of docs/upgrade-plan.md):
+                # computed BEFORE this call logs its own accesses, so
+                # last_checked/access_count describe prior recalls, not
+                # this one. Additive meta keys only; text/score unchanged,
+                # and clock failures must never break recall.
+                try:
+                    from .clock import InternalClock
+
+                    clock = InternalClock()
+                    meta_now = _time.time()
+                    for hit in out:
+                        try:
+                            hit["meta"] = {
+                                **(hit.get("meta") or {}),
+                                **clock.summarize_hit(
+                                    hit.get("ts"),
+                                    clock.last_accessed_before(
+                                        self.con, hit["ref_id"], meta_now
+                                    ),
+                                    clock.access_count(self.con, hit["ref_id"]),
+                                    meta_now,
+                                ),
+                            }
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
                 try:
                     now = _time.time()
                     self.con.executemany(
@@ -475,3 +502,61 @@ class Memory:
             _supersede_row(self.con, old_ref_id, new_ref_id)
             self.con.commit()
             return {"superseded": old_ref_id, "by": new_ref_id}
+
+    def assess(
+        self,
+        edge_kind: str,
+        fact_id: str,
+        other_id: str,
+        relation: str,
+        evaluator: str,
+        verdict: str | None = None,
+        confidence: float | None = None,
+        weight: float | None = None,
+        context: str = "",
+    ) -> bool:
+        """Record one evaluator's assessment of a typed link (T4.5 slice).
+
+        `confidence` = classification confidence; `weight` = evidential
+        weight. Competing evaluators coexist; the same evaluator +
+        context replaces their own row. No recall behavior changes.
+        """
+        from .relations import add_assessment
+
+        with self._lock:
+            ok = add_assessment(
+                self.con,
+                edge_kind,
+                fact_id,
+                other_id,
+                relation,
+                evaluator,
+                verdict=verdict,
+                confidence=confidence,
+                weight=weight,
+                context=context,
+            )
+            self.con.commit()
+            return ok
+
+    def list_assessments(
+        self,
+        fact_id: str | None = None,
+        other_id: str | None = None,
+        relation: str | None = None,
+        edge_kind: str | None = None,
+        namespace: str | None = None,
+        limit: int = 25,
+    ) -> list[dict]:
+        from .relations import list_assessments
+
+        with self._lock:
+            return list_assessments(
+                self.con,
+                fact_id=fact_id,
+                other_id=other_id,
+                relation=relation,
+                edge_kind=edge_kind,
+                namespace=namespace or self.namespace,
+                limit=limit,
+            )

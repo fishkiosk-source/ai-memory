@@ -13,15 +13,23 @@ Final per architecture.md (v0.9):
 from __future__ import annotations
 import json
 import math
+import re
 import sqlite3
 import time
 
 from .db import vec_search
 from .models import RecallHit
+from .store import clean_fact_value, normalize_fact_key
 
 W_VEC, W_FTS, W_IMP, W_REC, W_FREQ = 0.45, 0.3, 0.15, 0.05, 0.05
 FREQ_SAT = 20  # accesses at which the frequency boost saturates
 BM25_SAT = 8.0  # bm25 magnitude that earns half of W_FTS (bench: plateau 8-16)
+# Cross-store near-duplicate suppression at selection time: the same statement
+# often exists as a fact AND as the episode it was derived from (or stored
+# again in fact format). Showing both burns top-k slots on one sentence.
+# Fact-vs-fact pairs are deliberately NOT suppressed: competing facts stay
+# visible for review (T4.4); doctor facts is the tool that flags those.
+DEDUPE_SIM = 0.5  # char-trigram Jaccard at/above which a cross-store dup drops
 
 
 def _recency(ts: float, lam: float = 0.01) -> float:
@@ -127,6 +135,41 @@ def _access_counts(con: sqlite3.Connection, ref_ids: set[str]) -> dict[str, int]
         return {}
 
 
+def _trigrams(text: str) -> set[str]:
+    s = re.sub(r"\s+", " ", (text or "").lower())
+    return {s[i : i + 3] for i in range(len(s) - 2)}
+
+
+def _select_distinct(hits: list[RecallHit], k: int) -> list[RecallHit]:
+    """Greedy top-k over score-sorted hits, dropping cross-store near-dups.
+
+    A candidate is skipped only when its trigram Jaccard against an
+    already-picked hit from a *different* store reaches DEDUPE_SIM. Picking
+    continues down the ranked list, so a suppressed duplicate frees its slot
+    for the next distinct row instead of shortening the result.
+    """
+    picked: list[RecallHit] = []
+    picked_grams: list[set[str]] = []
+    for hit in hits:
+        if len(picked) >= k:
+            break
+        grams = _trigrams(hit.text)
+        duplicate = False
+        if grams:
+            for other, other_grams in zip(picked, picked_grams):
+                if other.store == hit.store or not other_grams:
+                    continue
+                inter = len(grams & other_grams)
+                union = len(grams | other_grams)
+                if union and inter / union >= DEDUPE_SIM:
+                    duplicate = True
+                    break
+        if not duplicate:
+            picked.append(hit)
+            picked_grams.append(grams)
+    return picked
+
+
 def recall(
     con: sqlite3.Connection,
     query: str,
@@ -224,16 +267,26 @@ def recall(
             continue
         if until is not None and ts > until:
             continue
+        lex = 0.8 * fts_rank.get((store, ref_id), 0.0) + 0.2 * _coverage(
+            tokens, text
+        )
+        sim = vec_sim.get((store, ref_id), 0.0)
         score = (
-            W_VEC * vec_sim.get((store, ref_id), 0.0)
-            + W_FTS * (0.8 * fts_rank.get((store, ref_id), 0.0) + 0.2 * _coverage(tokens, text))
+            W_VEC * sim
+            + W_FTS * lex
             + W_IMP * imp
             + W_REC * _recency(ts)
             + W_FREQ * _freq_norm(counts.get(ref_id, 0))
         )
+        # Score components in meta (T4.6 calibration slice): the blended
+        # score alone cannot distinguish "relevant" from "important and
+        # often accessed" — novel queries score up to ~0.50 on prod with
+        # irrelevant top hits. vec_sim/lex let consumers abstain or
+        # threshold on relevance itself. Additive keys; ranking unchanged.
+        meta = {**meta, "vec_sim": round(sim, 4), "lex": round(lex, 4)}
         hits.append(RecallHit(ref_id, store, text, round(score, 4), ts, meta))
     hits.sort(key=lambda h: h.score, reverse=True)
-    return hits[:k]
+    return _select_distinct(hits, k)
 
 
 def _ns_ok(row_ns: str | None, namespace: str | None) -> bool:
@@ -265,8 +318,13 @@ def _fetch(
             src = json.loads(r["source_episodes"] or "[]")
         except Exception:
             src = []
+        # Legacy rows may carry an entity-prefixed key and/or a value that
+        # repeats the rendered "entity.key =" prefix; clean at read time so
+        # recall text never shows the prefix twice (no DB migration needed).
+        display_key = normalize_fact_key(r["entity"], r["key"])
+        display_value = clean_fact_value(r["entity"], r["key"], r["value"])
         return (
-            f"{r['entity']}.{r['key']} = {r['value']}",
+            f"{r['entity']}.{display_key} = {display_value}",
             r["updated"],
             float(r["importance"] or 0),
             {"entity": r["entity"], "sources": src},

@@ -176,7 +176,7 @@ def test_v2_migration_backfills_namespaces_on_v1_relationship_tables(tmp_path):
         for row in migrated.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
         )
-    ] == [1, 2]
+    ] == [1, 2, 3]
 
 
 def test_evidence_link_validation_and_relation_types(tmp_path):
@@ -234,3 +234,77 @@ def test_owner_supersede_rejects_cross_namespace_facts(tmp_path):
     with pytest.raises(ValueError, match="different namespaces"):
         memory.supersede_fact(old_id, new_id)
     assert memory.con.execute("SELECT COUNT(*) FROM fact_relations").fetchone()[0] == 0
+
+
+def test_assessments_preserve_disagreement_and_separate_confidence_weight(
+    tmp_path,
+):
+    # T4.5 slice: two evaluators disagree on the same link; both rows
+    # survive. Confidence (classification) != weight (evidential).
+    con = DB.connect(str(tmp_path / "assess.db"), dim=64)
+    episode_id = S.store_episode(con, "observed outcome", namespace="work")
+    fact_id = S.store_fact(
+        con, "project", "claim", "a claim", namespace="work",
+        source_episodes=[episode_id],
+    )
+    assert R.add_assessment(
+        con, "evidence", fact_id, episode_id, "derived_from", "evaluator-a",
+        verdict="supports", confidence=0.9, weight=0.4,
+    )
+    assert R.add_assessment(
+        con, "evidence", fact_id, episode_id, "derived_from", "evaluator-b",
+        verdict="contradicts", confidence=0.6, weight=0.9,
+    )
+    rows = R.list_assessments(con, fact_id=fact_id, namespace="work")
+    assert {r["evaluator"] for r in rows} == {"evaluator-a", "evaluator-b"}
+    by_eval = {r["evaluator"]: r for r in rows}
+    assert (by_eval["evaluator-a"]["confidence"], by_eval["evaluator-a"]["weight"]) == (0.9, 0.4)
+    assert by_eval["evaluator-b"]["verdict"] == "contradicts"
+    # Same evaluator + context re-assessing replaces only their own row.
+    assert R.add_assessment(
+        con, "evidence", fact_id, episode_id, "derived_from", "evaluator-a",
+        verdict="uncertain", confidence=0.3, weight=0.4,
+    )
+    rows = R.list_assessments(con, fact_id=fact_id, namespace="work")
+    assert len(rows) == 2
+    assert {r["evaluator"]: r["verdict"] for r in rows} == {
+        "evaluator-a": "uncertain",
+        "evaluator-b": "contradicts",
+    }
+    # Archive hygiene follows the edges: purging the episode removes
+    # its evidence assessments; purging the fact removes the rest.
+    R.remove_episode_links(con, {episode_id})
+    assert R.list_assessments(con, fact_id=fact_id, namespace="work") == []
+    other_fact = S.store_fact(con, "project", "other", "another claim", namespace="work")
+    assert R.add_assessment(
+        con, "relation", fact_id, other_fact, "derived_from", "evaluator-a",
+        verdict="contradicts", confidence=0.8, weight=0.5,
+    )
+    R.remove_fact_links(con, {other_fact})
+    assert R.list_assessments(con, fact_id=fact_id, namespace="work") == []
+
+
+def test_assessment_validation_and_namespace_gates(tmp_path):
+    con = DB.connect(str(tmp_path / "assess2.db"), dim=64)
+    episode_id = S.store_episode(con, "evidence", namespace="one")
+    fact_id = S.store_fact(con, "project", "claim", "a claim", namespace="one")
+    with pytest.raises(ValueError, match="confidence"):
+        R.add_assessment(
+            con, "evidence", fact_id, episode_id, "derived_from", "ev",
+            confidence=1.5,
+        )
+    with pytest.raises(ValueError, match="invalid evidence verdict"):
+        R.add_assessment(
+            con, "evidence", fact_id, episode_id, "derived_from", "ev",
+            verdict="supersedes",
+        )
+    with pytest.raises(ValueError, match="invalid assessment edge_kind"):
+        R.add_assessment(con, "bogus", fact_id, episode_id, "derived_from", "ev")
+    assert not R.add_assessment(
+        con, "evidence", fact_id, "missing-episode", "derived_from", "ev"
+    )
+    other_episode = S.store_episode(con, "other ns evidence", namespace="two")
+    assert not R.add_assessment(
+        con, "evidence", fact_id, other_episode, "derived_from", "ev"
+    )
+    assert con.execute("SELECT COUNT(*) FROM fact_assessments").fetchone()[0] == 0

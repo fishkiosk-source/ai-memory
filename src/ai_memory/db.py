@@ -37,6 +37,14 @@ CREATE TABLE IF NOT EXISTS fact_relations(
   PRIMARY KEY(src_fact_id, dst_fact_id, relation, context),
   CHECK(src_fact_id != dst_fact_id));
 CREATE INDEX IF NOT EXISTS idx_fact_relations_dst ON fact_relations(dst_fact_id);
+CREATE TABLE IF NOT EXISTS fact_assessments(
+  edge_kind TEXT NOT NULL CHECK(edge_kind IN ('evidence','relation')),
+  fact_id TEXT NOT NULL, other_id TEXT NOT NULL, relation TEXT NOT NULL,
+  evaluator TEXT NOT NULL, verdict TEXT NOT NULL, context TEXT NOT NULL DEFAULT '',
+  confidence REAL, weight REAL, created_at REAL NOT NULL,
+  ns TEXT NOT NULL DEFAULT 'default',
+  PRIMARY KEY(edge_kind, fact_id, other_id, relation, evaluator, context));
+CREATE INDEX IF NOT EXISTS idx_fact_assessments_fact ON fact_assessments(fact_id, ns);
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(id UNINDEXED, text);
@@ -103,6 +111,15 @@ def _migrate(con: sqlite3.Connection) -> None:
         )
         con.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+            (time.time(),),
+        )
+    if not con.execute("SELECT 1 FROM schema_migrations WHERE version=3").fetchone():
+        # v3: relation-level assessments (Step 6, docs/upgrade-plan.md).
+        # The table itself is created by SCHEMA above (runs on every
+        # connect); this block only records that the migration ran, so
+        # DBs predating assessments converge on the same version list.
+        con.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?)",
             (time.time(),),
         )
     con.commit()

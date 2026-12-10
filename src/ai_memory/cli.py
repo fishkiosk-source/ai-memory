@@ -121,6 +121,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--old", required=True)
     p.add_argument("--new", required=True)
 
+    p = sub.add_parser(
+        "assess", help="record one evaluator's assessment of a typed link"
+    )
+    p.add_argument("--kind", dest="edge_kind", required=True, choices=["evidence", "relation"])
+    p.add_argument("--fact", required=True, help="fact id (evidence: the fact; relation: src fact)")
+    p.add_argument("--other", required=True, help="episode id (evidence) or dst fact id (relation)")
+    p.add_argument("--relation", required=True)
+    p.add_argument("--evaluator", required=True)
+    p.add_argument("--verdict", default=None)
+    p.add_argument("--confidence", type=float, default=None)
+    p.add_argument("--weight", type=float, default=None)
+    p.add_argument("--context", default="")
+
+    p = sub.add_parser("list-assessments", help="list link assessments as JSON")
+    p.add_argument("--fact", default=None)
+    p.add_argument("--other", default=None)
+    p.add_argument("--relation", default=None)
+    p.add_argument("--kind", dest="edge_kind", default=None, choices=["evidence", "relation"])
+    p.add_argument("--namespace", default=None)
+    p.add_argument("-n", "--limit", type=int, default=25)
+
     sub.add_parser("backfill-vecs", help="recompute missing vec rows")
 
     args = ap.parse_args(argv)
@@ -187,6 +208,35 @@ def main(argv: list[str] | None = None) -> int:
         print(evidence_audit_report(m.doctor_evidence(namespace=args.namespace)))
     elif args.cmd == "supersede":
         print(m.supersede_fact(args.old, args.new))
+    elif args.cmd == "assess":
+        print(
+            m.assess(
+                args.edge_kind,
+                args.fact,
+                args.other,
+                args.relation,
+                args.evaluator,
+                verdict=args.verdict,
+                confidence=args.confidence,
+                weight=args.weight,
+                context=args.context,
+            )
+        )
+    elif args.cmd == "list-assessments":
+        print(
+            json.dumps(
+                m.list_assessments(
+                    fact_id=args.fact,
+                    other_id=args.other,
+                    relation=args.relation,
+                    edge_kind=args.edge_kind,
+                    namespace=args.namespace,
+                    limit=args.limit,
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     elif args.cmd == "backfill-vecs":
         print(m.backfill_vecs())
     return 0

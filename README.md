@@ -64,7 +64,8 @@ Tools: `memory_store`, `memory_recall`, `memory_recent`, `memory_consolidate`,
 `memory_forget`, `memory_restore`, `memory_stats`, `memory_temporal`,
   `memory_export`, `memory_import`, `memory_vacuum`, `memory_maintenance`,
   `memory_backfill_vecs`, `memory_doctor_facts`, `memory_doctor_evidence`,
-  `memory_explain_fact`, `memory_supersede`.
+  `memory_explain_fact`, `memory_supersede`, `memory_assess`,
+  `memory_list_assessments`.
 
 ## CLI and SDK
 
@@ -286,6 +287,25 @@ suite run locally.
 
 ## Changelog
 
+- **v0.9.6** *(released 2026-12-10)* — audit fixes from measured prod data
+  (`docs/upgrade-plan.md`). Fact writes normalize the rendered-line forms
+  agents actually store (`entity.key = statement` values, entity-prefixed
+  keys) onto the clean row, and recall/`explain_fact` clean legacy rows at
+  read time — 31 of 116 prod facts carried a repeated prefix. Recall
+  selection drops cross-store near-duplicates (trigram ≥0.5, fact-vs-fact
+  preserved for review), so a fact and its source episode no longer burn
+  two top-k slots on one sentence. `(part N)` session-wrap fragments are
+  mined as procedures only when imperative (prod replay: 69 → 1).
+  `doctor facts` reports prefixed values/keys. Recall hits gained
+  additive meta: temporal (`added`/`last_checked`/`stale` from the clock
+  layer, pre-bump) and score components (`vec_sim`/`lex`) for calibration.
+  First T4.5 slice: relation-level `fact_assessments` (migration v3) —
+  per-evaluator verdicts with confidence separate from evidential weight,
+  competing evaluators preserved, surfaced in `explain_fact`, counted by
+  `doctor evidence`, carried by export/import; no recall change.
+  `scripts/bench_prod.py` grades real questions on a prod copy (baseline:
+  top-1 10/12, no cross-store dup pairs in top-5) plus held-out novel
+  queries (known top-1 mean 0.647 vs novel 0.375).
 - **v0.9.5** *(released 2026-12-08)* — ranking and upkeep honesty. The lexical
   component of recall was `1/(1+rank)`, so whichever row led its table's own
   ordering collected the full 0.30 regardless of match quality; it is now

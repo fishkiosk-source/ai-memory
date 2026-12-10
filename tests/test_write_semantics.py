@@ -225,6 +225,63 @@ def test_supersede_sdk_method(tmp_path):
         pass
 
 
+def test_fact_store_normalizes_prefixed_key_and_value(tmp_path):
+    # Agents store rendered fact lines as values ("user.name = Sam...") and
+    # sometimes repeat the entity in the key ("user.name" for entity=user).
+    # Both forms must land on the clean (entity, key, value) row, not spawn a
+    # parallel double-prefixed fact.
+    con, emb = _setup(tmp_path)
+    fid = S.store_fact(
+        con,
+        "user",
+        "user.name",
+        "user.name = Sam is the user of this box",
+        vec=emb.embed("user name Sam is the user of this box"),
+    )
+    row = con.execute(
+        "SELECT entity,key,value FROM facts WHERE id=?", (fid,)
+    ).fetchone()
+    assert (row["entity"], row["key"], row["value"]) == (
+        "user",
+        "name",
+        "Sam is the user of this box",
+    )
+    # The clean form of the same fact reinforces the same row.
+    again = S.store_fact(
+        con,
+        "user",
+        "name",
+        "Sam is the user of this box",
+        vec=emb.embed("user name Sam is the user of this box"),
+    )
+    assert again == fid
+    assert (
+        con.execute("SELECT COUNT(*) FROM facts WHERE status='active'").fetchone()[0]
+        == 1
+    )
+    # A different entity's prefix in the value is also a rendered line.
+    other = S.store_fact(
+        con,
+        "user",
+        "harness-schedules",
+        "project.harness-schedules = nightly jobs run here",
+        vec=emb.embed("user harness-schedules nightly jobs run here"),
+    )
+    assert (
+        con.execute("SELECT value FROM facts WHERE id=?", (other,)).fetchone()[0]
+        == "nightly jobs run here"
+    )
+    # Legacy rows written before normalization clean up at read time.
+    con.execute(
+        "UPDATE facts SET key='user.editor', value='user.editor = nvim is the editor' WHERE id=?",
+        (other,),
+    )
+    con.commit()
+    hits = R.recall(con, "nvim editor", 5, qvec=emb.embed("nvim editor"))
+    rendered = [h.text for h in hits if h.ref_id == other]
+    assert rendered == ["user.editor = nvim is the editor"], rendered
+
+
 def test_namespace_isolation_in_collision(tmp_path):
     con, emb = _setup(tmp_path)
     old_id = S.store_fact(

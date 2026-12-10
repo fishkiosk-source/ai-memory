@@ -283,6 +283,7 @@ Harness-agnostic: `harness` field tags provenance (`opencode`, `cursor`, etc.) s
 - [x] **v0.9.3 Plugin hot path (done):** OpenCode plugin in-tree (`integrations/opencode/`), one warm `ai-memory-mcp` child over stdio instead of per-hook CLI calls
 - [x] **v0.9.4 Provenance (done):** `source_episodes`/`superseded_by` dual-written as typed edges (`fact_evidence`/`fact_relations`, migrations v1→v2), bounded `explain_fact` in both directions, read-only `doctor evidence`, forget/restore/vacuum/export define link lifecycle
 - [x] **v0.9.5 Ranking + upkeep (done):** lexical score is `0.8*bm25_saturation + 0.2*coverage` with rank unscored (top-1 ST 10→11/13, hash 5→10/13), `scripts/bench_rank.py` grades top-1 separately, `prune_backups` drops `-wal`/`-shm` siblings, consolidate worker loads the embedder only when there is work (idle 7.9s→0.22s)
+- [x] **v0.9.6 Audit fixes + T4.5 slice (done):** fact write normalization + read-time legacy cleaning (31/116 prod facts prefixed), cross-store trigram dedupe at recall selection (fact-vs-fact preserved), imperative-only `(part N)` procedure mining (replay 69→1), `doctor facts` prefixed reports, temporal + `vec_sim`/`lex` hit meta, `fact_assessments` table (migration v3) with per-evaluator confidence/weight, `explain_fact` assessments section, `doctor evidence` counts, portability carry. `scripts/bench_prod.py` = prod-shaped + novel-query calibration bench. Detail: `docs/upgrade-plan.md`
 
 ## 11. Repo Layout
 

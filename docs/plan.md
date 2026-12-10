@@ -1,4 +1,4 @@
-# ai-memory plan of record — 2026-12-08 (rev 5, after v0.9.5)
+# ai-memory plan of record — 2026-12-10 (rev 6, after v0.9.6)
 
 Working plan for the agreed priorities. Rev 1 covered Track 1 (fact
 conflict/staleness) and Track 2 (procedure farming); both shipped in v0.9 /
@@ -10,7 +10,13 @@ records v0.9.5: the recall lexical score stops using rank position, the
 consolidate worker stops loading the embedder on idle cycles, backup pruning
 drops journal siblings, and `scripts/bench_rank.py` measures top-1 (93 tests).
 Track 4 is exploratory and incremental; each behavior change requires a
-measured failure mode and a passing fixture.
+measured failure mode and a passing fixture. Rev 6 records v0.9.6: the
+2026-12-10 audit fixes (fact prefix normalization, cross-store recall
+dedupe, imperative-only paren-wrap mining, doctor prefixed reports,
+temporal/component hit meta) and the first T4.5 slice (`fact_assessments`,
+migration v3). Working detail and measured numbers live in
+`docs/upgrade-plan.md`; T2.2 stands revised — narrative `(part N)` wraps
+are episodes, not procedures.
 
 ## Ground truth verified (supersedes earlier session claims)
 

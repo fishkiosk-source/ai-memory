@@ -132,6 +132,50 @@ try:
         """Mark old active fact superseded by new active fact (drops old index slots). Returns verdict."""
         return mem.supersede_fact(old_ref_id, new_ref_id)
 
+    @mcp.tool()
+    def memory_assess(
+        edge_kind: str,
+        fact_id: str,
+        other_id: str,
+        relation: str,
+        evaluator: str,
+        verdict: str | None = None,
+        confidence: float | None = None,
+        weight: float | None = None,
+        context: str = "",
+    ) -> bool:
+        """Record one evaluator's assessment of a typed link: confidence (classification) separate from weight (evidential). Competing evaluators coexist. Returns False if an endpoint is missing or cross-namespace."""
+        return mem.assess(
+            edge_kind,
+            fact_id,
+            other_id,
+            relation,
+            evaluator,
+            verdict=verdict,
+            confidence=confidence,
+            weight=weight,
+            context=context,
+        )
+
+    @mcp.tool()
+    def memory_list_assessments(
+        fact_id: str | None = None,
+        other_id: str | None = None,
+        relation: str | None = None,
+        edge_kind: str | None = None,
+        namespace: str | None = None,
+        limit: int = 25,
+    ) -> list[dict]:
+        """List link assessments (newest first), optionally scoped to one fact."""
+        return mem.list_assessments(
+            fact_id=fact_id,
+            other_id=other_id,
+            relation=relation,
+            edge_kind=edge_kind,
+            namespace=namespace,
+            limit=limit,
+        )
+
 except Exception:  # fastmcp not installed: SDK still works
     mcp = None
 
