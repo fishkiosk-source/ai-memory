@@ -179,15 +179,24 @@ be measured.
 
 ## Step 8 — Release v0.9.6 (after Steps 0 and 2–7)
 
-- [ ] Bump version in `pyproject.toml` BEFORE tagging, `uv sync`,
-      full suite hash + ST, `bench_rank` + `bench_prod`, doctor facts
-      on prod (expect: bot-status conflict only, Step 1 skipped).
-- [ ] Commit all steps, push main, tag `v0.9.6`, GitHub release last.
-- [ ] Reload MCP (`scripts/mcp-reload.sh`); verify live `doctor_facts`
-      returns `prefixed_values` (proof the new code is serving) and
-      recall renders legacy facts clean.
-- Done when: CI green on the tag and the live server answers with the
-  new doctor keys.
+- [x] Version bumped to 0.9.6 in `pyproject.toml` before tagging,
+      `uv sync` done (`uv pip show ai-memory` → 0.9.6). Full suite:
+      103 passed hash and ST. `bench_rank` unchanged (ST 11/13,
+      hash 10/13 top-1); `bench_prod` top-1 10/12, MRR 0.875,
+      dup_pairs_top5=0, known/novel top-1 means 0.647/0.375.
+      Doctor gate on a prod copy: dead/missing vec 0, conflicts=1
+      (bot-status, Step 1 skipped by Sam), prefixed 31 values / 5 keys.
+- [x] Committed `489305a`, pushed main, tagged `v0.9.6` (CI run
+      48628356392 green), GitHub release published last:
+      https://github.com/fishkiosk-source/ai-memory/releases/tag/v0.9.6
+- [x] MCP reloaded via `scripts/mcp-reload.sh` (connected; catalog
+      gained `memory_assess`/`memory_list_assessments`). Live proof:
+      `doctor_facts` returns `prefixed_values` (31) / `prefixed_keys`
+      (5); recall renders `user.name = Sam...` clean with
+      `vec_sim`/`lex` + temporal meta coexisting; prod DB migrations
+      [1,2,3], integrity ok (v3 applied by the reloaded server).
+- Done 2026-12-10. Steps 0, 2-7 complete; Step 1 skipped (Sam);
+  Step 7 full memory-on/off runs deferred as a harness experiment.
 
 ## Deferred (decided, not now)
 
