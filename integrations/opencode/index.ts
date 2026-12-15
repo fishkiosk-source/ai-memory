@@ -249,6 +249,7 @@ class MemoryChild {
 // by the first recall/store, so setup-only/ephemeral instances never pay
 // the ~10s ST load; early calls fall back to the CLI until warm.
 const SHARED_KEY = Symbol.for("ai-memory.sharedChild.v1")
+const AUTOSTORE_GUARD = Symbol.for("ai-memory.autostoreGuard.v1")
 type SharedChild = { child: MemoryChild; refs: number }
 function sharedChildren(): Map<string, SharedChild> {
   const g = globalThis as any
@@ -456,13 +457,24 @@ export default Plugin.define({
                 dataKeys: Object.keys(ev?.data ?? ev?.properties ?? {}),
               })
             }
-            if (type !== "session.idle" && type !== "session.compacted") continue
+            // session.idle is in the schema but did not fire for
+            // server-hosted sessions in practice (2026-12-15 trace:
+            // execution.* and viewed arrived, idle never did);
+            // session.execution.succeeded is the reliable turn-end
+            // signal. The 90s debounce below absorbs double-fires.
+            if (type !== "session.idle" && type !== "session.compacted" && type !== "session.execution.succeeded") continue
             const data: any = ev?.data ?? ev?.properties ?? {}
             const sid: string | undefined = data.sessionID || data.sessionId || ev?.sessionID
             if (!sid) {
               trace({ hook: "autostore", outcome: "no-session-id", type, dataKeys: Object.keys(data) })
               continue
             }
+            // Every location instance in this server receives the same
+            // event; storage is per-instance, so guard process-wide or
+            // each instance writes its own duplicate episode.
+            const guard: Map<string, number> = ((globalThis as any)[AUTOSTORE_GUARD] ??= new Map())
+            if (Date.now() - (guard.get(sid) ?? 0) < 90_000) continue
+            guard.set(sid, Date.now())
             // namespace: prefer event location dir, else instance default
             const evDir: string | undefined = ev?.location?.directory || data?.location?.directory
             const ns = evDir ? nsFromDir(evDir) : defaultNs

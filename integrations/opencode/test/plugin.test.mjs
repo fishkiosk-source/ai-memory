@@ -12,7 +12,7 @@ process.env.AI_MEMORY_HOOK_TRACE = "/tmp/ai-memory-plugin-test-trace.log"
 
 const plugin = (await import("../index.ts")).default
 
-function fakeCtx(dir) {
+function fakeCtx(dir, events) {
   const hooks = {}
   const storage = new Map()
   const commands = []
@@ -35,7 +35,10 @@ function fakeCtx(dir) {
       },
     },
     event: {
-      subscribe: async function* () {}, // ends immediately; loop traces and exits
+      subscribe: async function* () {
+        for (const ev of events ?? []) yield ev
+        await new Promise(() => {}) // stay open like the real bus
+      },
     },
     command: {
       transform: async (fn) => {
@@ -111,6 +114,22 @@ test("prompt hook: no hits -> text unchanged, no crash", async () => {
   const ev = { sessionID: "ses_test_plain", prompt: { text: before } }
   await f.hooks.prompt[0](ev)
   assert.equal(ev.prompt.text, before)
+  clean()
+})
+
+test("autostore captures last prompt on session.execution.succeeded", async () => {
+  const sid = "ses_test_autostore"
+  const f = fakeCtx("/home/llm", [
+    { type: "session.execution.succeeded", data: { sessionID: sid }, location: { directory: "/home/llm" } },
+  ])
+  await f.ctx.storage.set(`prompts/${sid}`, ["please fix the singleton child handling in the plugin"])
+  const clean = await plugin.setup(f.ctx)
+  // Event loop is async/void: poll for the debounce stamp it sets after storing.
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline && !f.storage.get(`autostore/${sid}`)) {
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.equal(typeof f.storage.get(`autostore/${sid}`), "number")
   clean()
 })
 
