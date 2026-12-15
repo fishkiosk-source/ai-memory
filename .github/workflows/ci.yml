@@ -47,3 +47,21 @@ jobs:
           uv run ai-memory recall "fresh clone" -k 1
           uv run ai-memory stats
           uv run ai-memory doctor facts
+
+  plugin-tests:
+    name: opencode plugin (node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # Node 24: test imports index.ts directly (type stripping is stable).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install plugin deps
+        run: npm install --prefix integrations/opencode --omit=dev --no-audit --no-fund
+
+      - name: Plugin tests
+        run: npm --prefix integrations/opencode test

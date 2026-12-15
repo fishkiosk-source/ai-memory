@@ -31,8 +31,11 @@ recall.
 ## Install
 
 ```bash
-./install.sh          # copies index.ts into ~/.config/opencode/plugins/ai-memory
+./install.sh          # copies index.ts + skills/ai-memory/SKILL.md into place
 ```
+
+The skill's repo copy (`skills/ai-memory/SKILL.md`) is the source of truth;
+`install.sh` syncs it to `~/.config/opencode/skills/ai-memory/`.
 
 `install.sh` installs `@opencode/plugin` into the plugin directory if needed.
 OpenCode reloads plugins on file change; no restart required.

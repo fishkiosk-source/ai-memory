@@ -22,5 +22,12 @@ if [ ! -d "$dest/node_modules" ]; then
   (cd "$dest" && npm install --omit=dev --no-audit --no-fund)
 fi
 
+# Also sync the ai-memory skill (repo copy is the source of truth; the
+# deployed copy under ~/.config/opencode/skills is install output).
+skill_dest="${SKILL_DIR:-${HOME}/.config/opencode/skills/ai-memory}"
+mkdir -p "$skill_dest"
+install -m 644 "$here/skills/ai-memory/SKILL.md" "$skill_dest/SKILL.md"
+echo "skill installed -> $skill_dest/SKILL.md"
+
 echo "installed -> $dest/index.ts"
 echo "OpenCode reloads plugins on file change; check ${AI_MEMORY_HOOK_TRACE:-/tmp/ai-memory-hook.log}"
