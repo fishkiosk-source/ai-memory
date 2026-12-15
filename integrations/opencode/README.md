@@ -9,11 +9,16 @@ prompt, auto-capture on idle/compaction, and `/remember` `/recall` `/forget`
 
 Two paths, in order of preference:
 
-1. **Hot path** — one long-lived `ai-memory-mcp` child over stdio, spawned at
-   plugin setup with `AI_MEMORY_EMBED=st`. The embedding model load (~10s) is
-   paid once when the editor starts, so hooks get semantic recall in ~17ms and
-   writes land with real vectors immediately. The child is owned by the plugin:
-   it dies with OpenCode, and there is no service, port, or secret to manage.
+1. **Hot path** — one long-lived `ai-memory-mcp` child over stdio with
+   `AI_MEMORY_EMBED=st`, shared by every plugin instance in the OpenCode
+   server process (setup runs per location; a refcounted module-level
+   singleton keyed by project/DB means one embedder per server, not one per
+   location). Spawn is lazy: the child starts on first recall/store and
+   early calls race it against the CLI fallback, so setup-only/ephemeral
+   instances never pay the ~10s model load. Once warm, hooks get semantic
+   recall in ~17ms and writes land with real vectors immediately. The child
+   is owned by the plugin: it dies with OpenCode, and there is no service,
+   port, or secret to manage.
 2. **Fallback** — if the child is dead or still warming, hooks shell out to the
    `ai-memory` CLI with `AI_MEMORY_EMBED=off` (FTS + importance only, text-only
    writes that the consolidation worker backfills later). A broken child
@@ -64,14 +69,32 @@ Every hook appends one JSON line to the trace file:
 `src` tells you which path served the hook. `mcp ready` after a reload means the
 warm child handshook successfully.
 
+## Tests
+
+```bash
+npm install   # once, for @opencode/plugin types/runtime
+npm test      # node --test test/plugin.test.mjs (fake ctx, no ST child, no DB)
+```
+
+Covers: plugin shape, singleton child sharing/refcounting across setups,
+briefing marks session briefed even on empty recall, prompt hook skips
+synthetic prompts and replays of its own injection, command registration.
+
 ## Caveats
 
 - The plugin targets the OpenCode plugin API v2 (`@opencode/plugin` ^2.0.22):
   `ctx.session.hook`, `ctx.command.transform`, `ctx.storage`, `ctx.event`.
   Hook names are not part of ai-memory, so a major OpenCode plugin API change
   breaks this file, not the server.
-- One child per OpenCode server process (~850MB RSS with the ST model). Running
-  several OpenCode servers means several children; that is expected.
+- One plugin child per OpenCode server process (~850MB RSS with the ST model),
+  shared across location instances via a refcounted singleton. Running several
+  OpenCode servers means several children; that is expected. (The MCP server
+  in `opencode.json` spawns its own per-location children — that duplication
+  is OpenCode-side and not something the plugin can reclaim.)
+- Session-idle auto-capture depends on the host event-bus delivery shape,
+  which the plugin unwraps defensively and traces (`autostore:loop-started`,
+  `event:seen` with type/keys in the hook trace). If auto-capture ever goes
+  silent again, the trace shows the delivered shape instead of nothing.
 - The child is restarted at most 3 times, then the plugin waits 5 minutes before
   trying again (a crash loop must not respawn a model loader forever).
 - Writes from the hot path and the MCP server configured in `opencode.json` both

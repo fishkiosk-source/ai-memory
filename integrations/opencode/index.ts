@@ -228,6 +228,9 @@ class MemoryChild {
   }
 
   kill() {
+    // Clear the cached ready promise too, or a reused child would report
+    // "ready" forever while send() throws on the dead stdin.
+    this.readyP = null
     try {
       this.child?.kill()
     } catch {
@@ -235,6 +238,42 @@ class MemoryChild {
     }
     this.child = null
   }
+}
+
+// ---- Shared warm child: one per OpenCode server process -------------------
+// setup() runs once per location (e.g. /home/llm and ~/.config/opencode in
+// the same server), but env/DB are identical, so every instance shares ONE
+// MemoryChild keyed by PROJECT|DB on globalThis (survives module
+// re-evaluation on plugin reload). Refcounted: the child is killed only
+// when the last instance tears down. Spawn is lazy — start() is triggered
+// by the first recall/store, so setup-only/ephemeral instances never pay
+// the ~10s ST load; early calls fall back to the CLI until warm.
+const SHARED_KEY = Symbol.for("ai-memory.sharedChild.v1")
+type SharedChild = { child: MemoryChild; refs: number }
+function sharedChildren(): Map<string, SharedChild> {
+  const g = globalThis as any
+  if (!g[SHARED_KEY]) g[SHARED_KEY] = new Map<string, SharedChild>()
+  return g[SHARED_KEY]
+}
+function acquireChild(): MemoryChild {
+  const key = `${PROJECT}|${DB}`
+  const map = sharedChildren()
+  let entry = map.get(key)
+  if (!entry) {
+    entry = { child: new MemoryChild(), refs: 0 }
+    map.set(key, entry)
+  }
+  entry.refs++
+  trace({ hook: "mcp", outcome: "acquire", refs: entry.refs })
+  return entry.child
+}
+function releaseChild(): void {
+  const key = `${PROJECT}|${DB}`
+  const entry = sharedChildren().get(key)
+  if (!entry) return
+  entry.refs = Math.max(0, entry.refs - 1)
+  trace({ hook: "mcp", outcome: "release", refs: entry.refs })
+  if (entry.refs === 0) entry.child.kill()
 }
 
 function fmtHits(hits: Hit[]): string {
@@ -252,10 +291,11 @@ export default Plugin.define({
     const defaultNs = optNs || nsFromDir((ctx.location as any)?.directory || (ctx.location as any)?.project?.canonical)
     trace({ hook: "setup", defaultNs, dir: (ctx.location as any)?.directory })
 
-    const mem = new MemoryChild()
-    // Warm the child now: plugin setup happens at editor start, so the ~10s ST
-    // load is paid long before the first prompt needs it.
-    if (USE_MCP) void mem.start()
+    // Shared warm child (see acquireChild): one ST process per server, not
+    // per location instance. Spawn is lazy — MemoryChild.call() starts the
+    // child on first use and races it against the CLI fallback — so
+    // setup-only/ephemeral instances never pay the ~10s model load.
+    const mem = acquireChild()
 
     // Ambient relevance gate (upgrade-plan Step 9, measured on prod):
     // keep a hit when vec_sim >= 0.30 OR lex >= 0.40. Keeps every known
@@ -305,6 +345,10 @@ export default Plugin.define({
         ])
         const briefing = [profile.text, decisions.text, procs.text].map((s) => s.trim()).filter(Boolean).join("\n").slice(0, 4000)
         if (!briefing) {
+          // Mark briefed even when empty, or every model call in this
+          // (memory-less) namespace re-runs the 3 recalls. Per-prompt
+          // gated recall still injects later hits if memories appear.
+          await ctx.storage.set(`briefed/${sid}`, true).catch(() => {})
           trace({ hook: "context", outcome: "empty-recall", sid })
           return
         }
@@ -332,11 +376,30 @@ export default Plugin.define({
     })
 
     // ---- 2. Task-aware recall on every prompt (best-effort, fast) ----
+    let promptShapeTraced = false
     await ctx.session.hook("prompt", async (event: any) => {
       try {
         const text: string = event.prompt?.text ?? ""
         const sid: string | undefined = event.sessionID
         if (!text || text.length < 12 || text.startsWith("/")) return
+        if (!promptShapeTraced) {
+          promptShapeTraced = true
+          trace({
+            hook: "prompt",
+            outcome: "shape",
+            keys: Object.keys(event ?? {}),
+            promptKeys: Object.keys(event?.prompt ?? {}),
+            metaKeys: Object.keys(event?.metadata ?? {}),
+          })
+        }
+        // Skip synthetic/harness prompts (command results, synthetic
+        // messages) — they are not user intent and re-paying recall
+        // context for them is pure waste.
+        const pm: any = event.prompt ?? {}
+        const em: any = event.metadata ?? {}
+        if (pm.synthetic || em.synthetic || em.source === "synthetic") return
+        // Skip replays of our own injection (retry / redelivery).
+        if (text.startsWith("[Relevant memory")) return
         // log prompt for later auto-capture
         if (sid) {
           try {
@@ -351,6 +414,16 @@ export default Plugin.define({
         const t0 = Date.now()
         const { text: hits, src } = await recallText(text, 3, defaultNs, 4000, true)
         if (!hits) return
+        // Skip re-injecting byte-identical hits already in this session's
+        // context (synthetic follow-ups re-ask with near-identical text).
+        if (sid) {
+          const prevHits = (await ctx.storage.get(`lastInject/${sid}`).catch(() => undefined)) as string | undefined
+          if (prevHits === hits) {
+            trace({ hook: "prompt", outcome: "deduped", sid })
+            return
+          }
+          await ctx.storage.set(`lastInject/${sid}`, hits).catch(() => {})
+        }
         // Prepend compact memory context; keep retry-safe (pure text transform).
         event.prompt.text = `[Relevant memory ns=${defaultNs}]\n${clip(hits, 1500)}\n\n${text}`
         trace({ hook: "prompt", outcome: "injected", sid, chars: hits.length, ms: Date.now() - t0, src })
@@ -362,14 +435,34 @@ export default Plugin.define({
     // ---- 3+4. Auto-capture on idle + throttled consolidate ----
     const controller = new AbortController()
     void (async () => {
+      trace({ hook: "autostore", outcome: "loop-started", ns: defaultNs })
+      const seenTypes = new Set<string>()
       try {
-        for await (const ev of ctx.event.subscribe({ signal: controller.signal }) as AsyncIterable<any>) {
+        for await (const rawEv of ctx.event.subscribe({ signal: controller.signal }) as AsyncIterable<any>) {
           try {
+            // Delivery shape is host-defined; unwrap defensively (bare
+            // event or {event:{...}} wrapper, data or properties). A
+            // shape change must degrade to visible traces, never the
+            // silent death this loop had (0 captures, 0 errors logged).
+            const ev: any = (rawEv as any)?.event ?? rawEv
             const type: string = ev?.type ?? ""
+            if (type && !seenTypes.has(type)) {
+              seenTypes.add(type)
+              trace({
+                hook: "event",
+                outcome: "seen",
+                type,
+                keys: Object.keys(ev ?? {}),
+                dataKeys: Object.keys(ev?.data ?? ev?.properties ?? {}),
+              })
+            }
             if (type !== "session.idle" && type !== "session.compacted") continue
-            const data = ev?.data ?? {}
-            const sid: string | undefined = data.sessionID || data.sessionId
-            if (!sid) continue
+            const data: any = ev?.data ?? ev?.properties ?? {}
+            const sid: string | undefined = data.sessionID || data.sessionId || ev?.sessionID
+            if (!sid) {
+              trace({ hook: "autostore", outcome: "no-session-id", type, dataKeys: Object.keys(data) })
+              continue
+            }
             // namespace: prefer event location dir, else instance default
             const evDir: string | undefined = ev?.location?.directory || data?.location?.directory
             const ns = evDir ? nsFromDir(evDir) : defaultNs
@@ -482,7 +575,7 @@ export default Plugin.define({
 
     return () => {
       controller.abort()
-      mem.kill()
+      releaseChild()
     }
   },
 })
