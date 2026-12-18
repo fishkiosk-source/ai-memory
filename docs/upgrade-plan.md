@@ -337,9 +337,11 @@ understands "my X is Y", while session text says "Sam prefers...",
   pytest 106 passed (hash), plugin tests 8/8, live MCP verified.
 - Known tradeoff: embed-off CLI fallback (vec=0) can never pass the
   combined gate — cold-start prompts inject nothing by design.
-- Release: version bumped to 0.9.7.1 before tagging per procedure;
-  docs + skill updated (Dec-17 installed skill rewrite restored to the
-  repo copy, gate section updated); pushed, tagged `v0.9.7.1` last.
+- Release: version bumped to 0.9.7.1 before tagging per procedure
+  (uv sync, 106 passed, doctor dead_vec/dead_fts = 0); docs + skill
+  updated (Dec-17 installed skill rewrite restored to the repo copy,
+  gate section updated); main pushed, tagged `v0.9.7.1` at `806124f`,
+  GitHub release published last, CI run 50393071974 green.
 
 ## Deferred (decided, not now)
 
