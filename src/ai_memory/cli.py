@@ -77,6 +77,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="relevance gate: keep hits with lex >= this OR vec_sim >= --min-vec-sim",
     )
+    p.add_argument(
+        "--min-combined",
+        type=float,
+        default=None,
+        help="relevance gate: also require 0.6*vec_sim + 0.4*lex >= this",
+    )
 
     p = sub.add_parser("forget", help="soft-delete rows matching id or text")
     p.add_argument("--ref-id", default=None)
@@ -177,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             until=_parse_time(args.until),
             min_vec_sim=args.min_vec_sim,
             min_lex=args.min_lex,
+            min_combined=args.min_combined,
         ):
             print(f"{h['score']:.3f} [{h['store']}] {h['text']}")
     elif args.cmd == "forget":

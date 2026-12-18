@@ -161,6 +161,7 @@ class Memory:
         until: float | None = None,
         min_vec_sim: float | None = None,
         min_lex: float | None = None,
+        min_combined: float | None = None,
     ) -> list[dict]:
         """Hybrid FTS + sqlite-vec + importance + recency + frequency rerank.
 
@@ -182,6 +183,7 @@ class Memory:
                 until=until,
                 min_vec_sim=min_vec_sim,
                 min_lex=min_lex,
+                min_combined=min_combined,
             )
             out = [dict(h.__dict__) for h in hits]
             if out:

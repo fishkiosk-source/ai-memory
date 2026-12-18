@@ -298,23 +298,37 @@ export default Plugin.define({
     // setup-only/ephemeral instances never pay the ~10s model load.
     const mem = acquireChild()
 
-    // Ambient relevance gate (upgrade-plan Step 9, measured on prod):
-    // keep a hit when vec_sim >= 0.30 OR lex >= 0.40. Keeps every known
-    // relevant bench hit and the canonical paraphrase (vec 0.325,
-    // lex 0), drops ~80% of novel-query noise. Automated paths only
-    // (briefing + prompt hook); explicit /recall stays ungated.
-    const AMBIENT_GATE = { min_vec_sim: 0.3, min_lex: 0.4 }
+    // Relevance gates for automated paths; explicit /recall stays ungated.
+    //
+    // Briefing (once per session, fixed profile/decisions/procedures
+    // queries): vec_sim >= 0.30 OR lex >= 0.40 (upgrade-plan Step 9).
+    //
+    // Prompt hook (every user prompt): combined 0.6*vec + 0.4*lex >= 0.50,
+    // swept on prod 2026-12-18. The OR gate fired on 7/10 should-be-silent
+    // ambient prompts (vec 0.30 admits dense single-domain nearest
+    // neighbors; lex alone admits vec=0 token noise). Combined keeps
+    // 11/12 known-relevant bench hits at 0/5 novel and 0/10 ambient
+    // fires — silence beats confident noise. Gated recall in Python also
+    // excludes auto-captured prompt episodes, which verbatim self-match.
+    // Note: the CLI fallback embeds off (vec_sim=0), so the prompt gate
+    // cannot pass there by design — cold-start prompts inject nothing
+    // rather than lex-only noise. The warm MCP child is the norm.
+    const BRIEFING_GATE = { min_vec_sim: 0.3, min_lex: 0.4 }
+    const PROMPT_GATE = { min_combined: 0.5 }
+    type Gate = "briefing" | "prompt" | null
 
     /** Recall via the warm child, CLI fallback. Returns formatted lines. */
-    async function recallText(query: string, k: number, ns: string, budgetMs: number, gated = false): Promise<{ text: string; src: string }> {
+    async function recallText(query: string, k: number, ns: string, budgetMs: number, gate: Gate = null): Promise<{ text: string; src: string }> {
+      const gateArgs = gate === "briefing" ? BRIEFING_GATE : gate === "prompt" ? PROMPT_GATE : {}
       try {
-        const args = { query: clip(query, 300), k, namespace: ns, ...(gated ? AMBIENT_GATE : {}) }
+        const args = { query: clip(query, 300), k, namespace: ns, ...gateArgs }
         const hits = (await mem.call("memory_recall", args, budgetMs)) as Hit[]
         return { text: fmtHits(hits ?? []), src: "mcp" }
       } catch (err) {
         trace({ hook: "recall", outcome: "fallback", err: String(err).slice(0, 120) })
         const cliArgs = ["recall", clip(query, 300), "-k", String(k), "--namespace", ns]
-        if (gated) cliArgs.push("--min-vec-sim", String(AMBIENT_GATE.min_vec_sim), "--min-lex", String(AMBIENT_GATE.min_lex))
+        if (gate === "briefing") cliArgs.push("--min-vec-sim", String(BRIEFING_GATE.min_vec_sim), "--min-lex", String(BRIEFING_GATE.min_lex))
+        else if (gate === "prompt") cliArgs.push("--min-combined", String(PROMPT_GATE.min_combined))
         const text = await cli(cliArgs, budgetMs, ns).catch(() => "")
         return { text, src: "cli" }
       }
@@ -340,9 +354,9 @@ export default Plugin.define({
         const t0 = Date.now()
         // 3 parallel recalls: profile, decisions, procedures — all namespaced.
         const [profile, decisions, procs] = await Promise.all([
-          recallText("user profile and preferences", 3, defaultNs, 6000, true),
-          recallText("decisions made in this project", 3, defaultNs, 6000, true),
-          recallText("project procedures runbooks how to", 3, defaultNs, 6000, true),
+          recallText("user profile and preferences", 3, defaultNs, 6000, "briefing"),
+          recallText("decisions made in this project", 3, defaultNs, 6000, "briefing"),
+          recallText("project procedures runbooks how to", 3, defaultNs, 6000, "briefing"),
         ])
         const briefing = [profile.text, decisions.text, procs.text].map((s) => s.trim()).filter(Boolean).join("\n").slice(0, 4000)
         if (!briefing) {
@@ -413,7 +427,7 @@ export default Plugin.define({
           }
         }
         const t0 = Date.now()
-        const { text: hits, src } = await recallText(text, 3, defaultNs, 4000, true)
+        const { text: hits, src } = await recallText(text, 3, defaultNs, 4000, "prompt")
         if (!hits) return
         // Skip re-injecting byte-identical hits already in this session's
         // context (synthetic follow-ups re-ask with near-identical text).

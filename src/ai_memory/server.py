@@ -47,8 +47,9 @@ try:
         until: float | None = None,
         min_vec_sim: float | None = None,
         min_lex: float | None = None,
+        min_combined: float | None = None,
     ) -> list[dict]:
-        """Hybrid recall (sqlite-vec cosine + FTS + importance + recency + frequency). since/until are epoch bounds on row time. Optional relevance gate: keep hits with vec_sim >= min_vec_sim OR lex >= min_lex (ambient consumers; explicit recall omit)."""
+        """Hybrid recall (sqlite-vec cosine + FTS + importance + recency + frequency). since/until are epoch bounds on row time. Optional relevance gate: vec_sim >= min_vec_sim OR lex >= min_lex, AND 0.6*vec_sim+0.4*lex >= min_combined when set; gated recall excludes auto-captured prompt episodes (ambient consumers; explicit recall omit)."""
         return mem.recall(
             query,
             k,
@@ -57,6 +58,7 @@ try:
             until=until,
             min_vec_sim=min_vec_sim,
             min_lex=min_lex,
+            min_combined=min_combined,
         )
 
     @mcp.tool()

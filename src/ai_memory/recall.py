@@ -24,6 +24,19 @@ from .store import clean_fact_value, normalize_fact_key
 W_VEC, W_FTS, W_IMP, W_REC, W_FREQ = 0.45, 0.3, 0.15, 0.05, 0.05
 FREQ_SAT = 20  # accesses at which the frequency boost saturates
 BM25_SAT = 8.0  # bm25 magnitude that earns half of W_FTS (bench: plateau 8-16)
+# Combined relevance gate (ambient consumers): 0.6*vec + 0.4*lex. Neither
+# channel alone may pass: vec-only admits dense-domain nearest neighbors at
+# vec~0.3-0.5, lex-only admits vec=0 token-overlap noise (measured 2026-12-18
+# on prod: OR gate vec>=0.30/lex>=0.40 fired on 7/10 should-be-silent ambient
+# prompts; combined >=0.50 keeps 11/12 known-relevant bench hits, 0/5 novel,
+# 0/10 ambient). See docs/upgrade-plan.md Step 9 for the earlier OR sweep.
+GATE_VEC_W, GATE_LEX_W = 0.6, 0.4
+# Plugin auto-capture writes raw prompts as episodes with this envelope
+# ("Session ses_... in <ns>: user asked: ..." / "... compaction summary:").
+# They verbatim self-match the prompt that spawned them and pollute every
+# gated recall; ambient paths must never inject them (explicit ungated
+# recall still finds them).
+AUTO_CAPTURE_RE = re.compile(r"^Session ses_\S+ (?:in \S+: user asked:|compaction summary:)")
 # Cross-store near-duplicate suppression at selection time: the same statement
 # often exists as a fact AND as the episode it was derived from (or stored
 # again in fact format). Showing both burns top-k slots on one sentence.
@@ -180,17 +193,22 @@ def recall(
     until: float | None = None,
     min_vec_sim: float | None = None,
     min_lex: float | None = None,
+    min_combined: float | None = None,
 ) -> list[RecallHit]:
     """Hybrid recall. since/until are epoch bounds on row time
     (episodes.ts, facts/procedures .updated). No DB writes.
 
-    Optional relevance gate (ambient consumers such as the plugin
-    briefing): when either threshold is set, a hit survives only if
-    vec_sim >= min_vec_sim OR lex >= min_lex (a None threshold disables
-    that channel). Measured on prod (docs/upgrade-plan.md Step 9):
-    vec_sim 0.30 / lex 0.40 keeps every known relevant bench hit and
-    the canonical zero-overlap paraphrase (vec 0.325, lex 0), while
-    dropping most novel-query noise. Explicit recall stays ungated.
+    Optional relevance gate (ambient consumers such as the plugin):
+    a hit survives only if vec_sim >= min_vec_sim OR lex >= min_lex
+    (a None threshold disables that channel; both None disables the OR
+    layer), AND, when min_combined is set, 0.6*vec_sim + 0.4*lex >=
+    min_combined. Any active gate also excludes plugin auto-capture
+    episodes (AUTO_CAPTURE_RE) — ambient injection must stay silent
+    when nothing genuinely matches instead of echoing the prompt back.
+    Prod sweep 2026-12-18: combined >= 0.50 keeps 11/12 known bench
+    hits (loses only the fuzzy "how does Sam feel..." paraphrase) at
+    0/5 novel and 0/10 ambient fires, vs the OR-only gate's 7/10
+    ambient fires. Explicit recall stays ungated.
     """
     fts_rank: dict[tuple[str, str], float] = {}  # (store, id) -> bm25 saturation
     vec_sim: dict[tuple[str, str], float] = {}
@@ -282,12 +300,19 @@ def recall(
             tokens, text
         )
         sim = vec_sim.get((store, ref_id), 0.0)
+        gated = (
+            min_vec_sim is not None or min_lex is not None or min_combined is not None
+        )
+        if gated and AUTO_CAPTURE_RE.match(text):
+            continue
         if min_vec_sim is not None or min_lex is not None:
             if not (
                 (min_vec_sim is not None and sim >= min_vec_sim)
                 or (min_lex is not None and lex >= min_lex)
             ):
                 continue
+        if min_combined is not None and GATE_VEC_W * sim + GATE_LEX_W * lex < min_combined:
+            continue
         score = (
             W_VEC * sim
             + W_FTS * lex
