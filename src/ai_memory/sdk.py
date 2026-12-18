@@ -173,11 +173,21 @@ class Memory:
         with self._lock:
             ns = namespace or self.namespace
             qvec = self._vec(query)
+            # Segment-max: multi-sentence/fragmented prompts embed per
+            # segment so conversational framing cannot dilute the topic
+            # segment (see recall.query_segments).
+            qvecs = None
+            if qvec is not None:
+                segs = R.query_segments(query)
+                if segs:
+                    vecs = [v for v in (self._vec(s) for s in segs) if v is not None]
+                    qvecs = vecs or None
             hits = R.recall(
                 self.con,
                 query,
                 k,
                 qvec=qvec,
+                qvecs=qvecs,
                 namespace=ns,
                 since=since,
                 until=until,

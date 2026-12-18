@@ -72,7 +72,13 @@ function clip(s: string, n: number): string {
   return s.length > n ? s.slice(0, n) + "…" : s
 }
 
-type Hit = { ref_id?: string; store?: string; text?: string; score?: number }
+type Hit = {
+  ref_id?: string
+  store?: string
+  text?: string
+  score?: number
+  meta?: { vec_sim?: number; lex?: number }
+}
 
 /** One long-lived MCP stdio child, shared by every hook in this plugin. */
 class MemoryChild {
@@ -280,7 +286,17 @@ function releaseChild(): void {
 function fmtHits(hits: Hit[]): string {
   return hits
     .filter((h) => h?.text)
-    .map((h) => `${Number(h.score ?? 0).toFixed(3)} [${h.store ?? "?"}] ${clip(String(h.text).replace(/\s+/g, " "), 240)}`)
+    .map((h) => {
+      // Show gate components when present so injection quality is
+      // inspectable in the webui (vec/lex are precision signals, the
+      // blended score alone conflates relevance with importance/recency).
+      const m = h.meta
+      const gate =
+        typeof m?.vec_sim === "number" && typeof m?.lex === "number"
+          ? ` (vec=${m.vec_sim.toFixed(2)} lex=${m.lex.toFixed(2)})`
+          : ""
+      return `${Number(h.score ?? 0).toFixed(3)} [${h.store ?? "?"}]${gate} ${clip(String(h.text).replace(/\s+/g, " "), 240)}`
+    })
     .join("\n")
 }
 
@@ -318,12 +334,12 @@ export default Plugin.define({
     type Gate = "briefing" | "prompt" | null
 
     /** Recall via the warm child, CLI fallback. Returns formatted lines. */
-    async function recallText(query: string, k: number, ns: string, budgetMs: number, gate: Gate = null): Promise<{ text: string; src: string }> {
+    async function recallText(query: string, k: number, ns: string, budgetMs: number, gate: Gate = null): Promise<{ text: string; src: string; hits?: Hit[] }> {
       const gateArgs = gate === "briefing" ? BRIEFING_GATE : gate === "prompt" ? PROMPT_GATE : {}
       try {
         const args = { query: clip(query, 300), k, namespace: ns, ...gateArgs }
         const hits = (await mem.call("memory_recall", args, budgetMs)) as Hit[]
-        return { text: fmtHits(hits ?? []), src: "mcp" }
+        return { text: fmtHits(hits ?? []), src: "mcp", hits: hits ?? [] }
       } catch (err) {
         trace({ hook: "recall", outcome: "fallback", err: String(err).slice(0, 120) })
         const cliArgs = ["recall", clip(query, 300), "-k", String(k), "--namespace", ns]
@@ -415,20 +431,36 @@ export default Plugin.define({
         if (pm.synthetic || em.synthetic || em.source === "synthetic") return
         // Skip replays of our own injection (retry / redelivery).
         if (text.startsWith("[Relevant memory")) return
-        // log prompt for later auto-capture
+        // log prompt for later auto-capture; keep the previous prompt so
+        // fragmentary follow-ups ("explain this", "do it") can borrow its
+        // topic instead of embedding near-empty text.
+        let prevPrompt = ""
         if (sid) {
           try {
             const key = `prompts/${sid}`
             const prev = ((await ctx.storage.get(key)) as string[] | undefined) ?? []
+            prevPrompt = prev[prev.length - 1] ?? ""
             prev.push(text.slice(0, 500))
             await ctx.storage.set(key, prev.slice(-10))
           } catch {
             /* ignore */
           }
         }
+        const trimmed = text.trim()
+        const words = trimmed.split(/\s+/).length
+        const isFragment =
+          !trimmed.endsWith("?") &&
+          (words <= 6 ||
+            (words <= 10 && /^(and|but|so|then|it|that|this|do|ok|okay|yes|yep|sounds)\b/i.test(trimmed)))
+        const recallQuery = isFragment && prevPrompt ? `${prevPrompt}\n${text}` : text
         const t0 = Date.now()
-        const { text: hits, src } = await recallText(text, 3, defaultNs, 4000, "prompt")
-        if (!hits) return
+        const { text: hits, src, hits: hitList } = await recallText(recallQuery, 3, defaultNs, 4000, "prompt")
+        if (!hits) {
+          // Gate decision logging: silent prompts are the tuning signal
+          // (rate + fragment share), not just fires. See /tmp hook trace.
+          trace({ hook: "prompt", outcome: "silent", sid, src, frag: isFragment, chars: text.length })
+          return
+        }
         // Skip re-injecting byte-identical hits already in this session's
         // context (synthetic follow-ups re-ask with near-identical text).
         if (sid) {
@@ -441,7 +473,21 @@ export default Plugin.define({
         }
         // Prepend compact memory context; keep retry-safe (pure text transform).
         event.prompt.text = `[Relevant memory ns=${defaultNs}]\n${clip(hits, 1500)}\n\n${text}`
-        trace({ hook: "prompt", outcome: "injected", sid, chars: hits.length, ms: Date.now() - t0, src })
+        trace({
+          hook: "prompt",
+          outcome: "injected",
+          sid,
+          chars: hits.length,
+          ms: Date.now() - t0,
+          src,
+          frag: isFragment,
+          gate: (hitList ?? []).filter((h) => h?.meta).map((h) => ({
+            store: h.store,
+            vec: h.meta?.vec_sim,
+            lex: h.meta?.lex,
+            comb: +(0.6 * (h.meta?.vec_sim ?? 0) + 0.4 * (h.meta?.lex ?? 0)).toFixed(3),
+          })),
+        })
       } catch (err) {
         trace({ hook: "prompt", outcome: "error", err: String(err).slice(0, 200) })
       }

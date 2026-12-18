@@ -59,9 +59,57 @@ def _lex_norm(bm25: float | None) -> float:
 def _query_tokens(query: str) -> list[str]:
     # FTS5 MATCH chokes on punctuation; keep alnum/space/*/" only.
     # Drop stopwords: "user"/"like"/"what" otherwise match every user fact.
-    q = "".join(c if c.isalnum() or c in ' *"' else " " for c in query).strip()
-    toks = [t for t in (t.lower() for t in q.split()) if len(t) > 1][:10]
-    return [t for t in toks if t not in STOP]
+    # Content-first ordering (2026-12-18 tuning): entity/path/code-like raw
+    # tokens (/, _, ., digits, camelCase, hyphenated) carry the topic and go
+    # first; fillers and common verbs follow. Deduped, capped at 20 — the old
+    # "first 10 tokens" cap dropped keywords late in long/fragmented prompts.
+    prio: list[str] = []
+    rest: list[str] = []
+    seen: set[str] = set()
+    for tok in query.split():
+        is_prio = (
+            "/" in tok
+            or "_" in tok
+            or "." in tok
+            or "-" in tok.strip("-")
+            or any(c.isdigit() for c in tok)
+            or any(c.isupper() for c in tok[1:])
+        )
+        clean = "".join(c if c.isalnum() else " " for c in tok)
+        for t in clean.lower().split():
+            if len(t) <= 1 or t in STOP or t in seen:
+                continue
+            seen.add(t)
+            (prio if is_prio else rest).append(t)
+    return (prio + rest)[:20]
+
+
+def query_segments(query: str) -> list[str]:
+    """Sentence/clause segments (>=3 words) for segment-max embedding.
+
+    A whole-prompt embedding dilutes the topic with conversational framing
+    ("lets try to mention something just for test what is ai-memory" scored
+    genuine hits at combined 0.39-0.42 vs 0.52-0.55 for the bare question).
+    Callers embed each segment and recall takes the per-hit max vec_sim
+    across segments, so framing segments cannot drag the topic segment down.
+    Returns [] when there is at most one usable segment.
+    """
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|[;\n]+", query or "")]
+    segs = [p for p in parts if len(p.split()) >= 3]
+    if len(segs) <= 1:
+        parts = [p.strip() for p in re.split(r",\s+", query or "")]
+        segs = [p for p in parts if len(p.split()) >= 3]
+    if len(segs) > 1:
+        return segs[:4]
+    # Single long sentence, no punctuation: topic usually sits at an end
+    # ("... just for test what is ai-memory", "harness2 watchdog ...").
+    words = (query or "").split()
+    if len(words) >= 9:
+        head = " ".join(words[:6])
+        tail = " ".join(words[-6:])
+        if head != tail:
+            return [head, tail]
+    return []
 
 
 def _sanitize_match(query: str) -> str | None:
@@ -188,6 +236,7 @@ def recall(
     query: str,
     k: int = 5,
     qvec: list[float] | None = None,
+    qvecs: list[list[float]] | None = None,
     namespace: str | None = None,
     since: float | None = None,
     until: float | None = None,
@@ -196,7 +245,9 @@ def recall(
     min_combined: float | None = None,
 ) -> list[RecallHit]:
     """Hybrid recall. since/until are epoch bounds on row time
-    (episodes.ts, facts/procedures .updated). No DB writes.
+    (episodes.ts, facts/procedures .updated). No DB writes. qvec is the
+    whole-query embedding; qvecs are extra segment embeddings merged by
+    per-hit max vec_sim (segment-max, see query_segments).
 
     Optional relevance gate (ambient consumers such as the plugin):
     a hit survives only if vec_sim >= min_vec_sim OR lex >= min_lex
@@ -247,13 +298,15 @@ def recall(
             pass
 
     # 2. vector candidates via sqlite-vec (true cosine distance, not brute force)
-    if qvec is not None:
+    # qvecs (segment embeddings) merge by per-hit max: segment-max recall.
+    all_vecs = ([qvec] if qvec is not None else []) + (qvecs or [])
+    for qv in all_vecs:
         for tbl, store in (
             ("vec_episodes", "episode"),
             ("vec_facts", "fact"),
             ("vec_procedures", "procedure"),
         ):
-            for ref_id, dist in vec_search(con, tbl, qvec, limit=50):
+            for ref_id, dist in vec_search(con, tbl, qv, limit=50):
                 sim = max(0.0, min(1.0, 1.0 - dist))
                 if sim > 0.05:
                     key = (store, ref_id)
