@@ -287,6 +287,26 @@ suite run locally.
 
 ## Changelog
 
+- **v0.9.7.1** *(released 2026-12-18)* — ambient injection tuning (patch).
+  Live webui inspection showed the v0.9.7 OR gate (`vec_sim >= 0.30` OR
+  `lex >= 0.40`) injecting on most casual prompts — vec 0.30 admits
+  nearest neighbors in this single-domain corpus, lex alone admits vec=0
+  token noise — and auto-captured `Session … user asked:` episodes
+  verbatim self-matching as top hits. The plugin prompt hook now uses a
+  combined gate (`min_combined`: `0.6*vec + 0.4*lex >= 0.50`, new
+  SDK/MCP/CLI param; briefing keeps the OR gate, explicit `/recall` stays
+  ungated): prod sweep keeps 11/12 known-relevant bench hits (loses only
+  the fuzzy “how does Sam feel…” paraphrase) at 0/5 novel and 0/10
+  should-be-silent ambient fires. Gated recall excludes auto-capture
+  episodes. Query cleanup for ambient prompts: segment-max embedding
+  (per-sentence/clause vectors, per-hit max vec_sim; head/tail windows for
+  long single sentences), content-first FTS tokens (entity/path/code-like
+  tokens prioritized, deduped, cap 20), previous-prompt context for
+  fragmentary follow-ups in the plugin hook. Injected lines show
+  `(vec=… lex=…)`; every gate decision (`injected`/`silent`, with gate
+  components) is traced in the hook log for tuning from live use. The
+  embed-off CLI fallback can never pass the combined gate by design
+  (cold-start prompts stay silent). Commits `d11d7ed`, `e145cb0`.
 - **v0.9.7** *(released 2026-12-10)* — relevance gate and hit annotation,
   from `docs/upgrade-plan.md` Steps 9–15. Recall gained an optional
   relevance gate (`min_vec_sim`/`min_lex` on SDK/MCP/CLI): a hit survives

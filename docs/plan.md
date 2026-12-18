@@ -1,4 +1,4 @@
-# ai-memory plan of record — 2026-12-10 (rev 7, after v0.9.7)
+# ai-memory plan of record — 2026-12-18 (rev 8, after v0.9.7.1)
 
 Working plan for the agreed priorities. Rev 1 covered Track 1 (fact
 conflict/staleness) and Track 2 (procedure farming); both shipped in v0.9 /
@@ -20,6 +20,12 @@ are episodes, not procedures. Rev 7 records v0.9.7: the measured
 relevance gate (ambient paths only), assessment annotation on hits, and
 doctor long-value/suspect-key flags, plus two measured no-builds
 (fact auto-link, entity/version extractors) detailed in the upgrade plan.
+Rev 8 records v0.9.7.1 (2026-12-18): ambient injection tuning from live
+webui inspection — combined relevance gate for the prompt hook (briefing
+keeps the OR gate), auto-capture exclusion from gated recall,
+segment-max embedding, content-first query tokens, fragment context,
+and gate-decision tracing. Measured numbers in the upgrade plan
+postscript.
 
 ## Ground truth verified (supersedes earlier session claims)
 

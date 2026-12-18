@@ -311,6 +311,36 @@ understands "my X is Y", while session text says "Sam prefers...",
 - Done 2026-12-10. Queue complete: built Steps 9, 10, 12, 13;
   measured no-builds Steps 11, 14.
 
+### Postscript — v0.9.7.1 ambient injection tuning (2026-12-18)
+
+- Trigger: OpenCode v2.6 webui made per-prompt injection inspectable;
+  the Step 9 OR gate (`vec>=0.30 OR lex>=0.40`) was visibly firing on
+  casual prompts (7/10 should-be-silent in a prod-copy sweep; scores
+  ~0.48-0.53 of blended noise), and auto-captured
+  `Session ses_… user asked:` episodes were the top hit for the very
+  prompts that spawned them (vec 0.55-0.61, lex 0.83-0.87).
+- Fix (`d11d7ed`): `min_combined` gate (`0.6*vec+0.4*lex`) on
+  recall/SDK/MCP/CLI; plugin prompt hook uses `>=0.50`, briefing keeps
+  the OR gate, explicit recall ungated; gated recall excludes
+  auto-capture episodes (`AUTO_CAPTURE_RE`).
+- Tuning (`e145cb0`): segment-max embedding (`query_segments`/`qvecs`;
+  head/tail windows for long single sentences), content-first FTS
+  tokens (entity/path/code-like prioritized, deduped, cap 20),
+  previous-prompt context for fragments in the plugin hook, `(vec=…
+  lex=…)` on injected lines, `injected`/`silent` gate tracing.
+- Measured on prod copy + session prompts: known bench 11/12 (only the
+  fuzzy Sam-feelings paraphrase drops), novel 0/5, ambient 0/10 at
+  sweep time (1/10 after a fact auto-consolidated from the tuning
+  session itself — genuinely on-topic). Framed prompt ("ok lets try to
+  mention something just for test what is ai-memory"): silent before
+  segment-max, fires after (tail segment vec=0.665, combined 0.54).
+  pytest 106 passed (hash), plugin tests 8/8, live MCP verified.
+- Known tradeoff: embed-off CLI fallback (vec=0) can never pass the
+  combined gate — cold-start prompts inject nothing by design.
+- Release: version bumped to 0.9.7.1 before tagging per procedure;
+  docs + skill updated (Dec-17 installed skill rewrite restored to the
+  repo copy, gate section updated); pushed, tagged `v0.9.7.1` last.
+
 ## Deferred (decided, not now)
 
 - T1.4 staleness weighting in ranking — after Steps 3+4 give real data.

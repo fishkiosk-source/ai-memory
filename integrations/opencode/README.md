@@ -54,6 +54,34 @@ OpenCode reloads plugins on file change; no restart required.
 Set these in the environment OpenCode inherits (shell profile or the `environment`
 block of your `opencode.json`).
 
+## Injection gates
+
+Briefing (once per session) and the per-prompt hook are gated in Python
+(`memory_recall` relevance params); explicit `/recall` is ungated and the
+model's own tool calls are unaffected.
+
+- **Briefing:** `vec_sim >= 0.30 OR lex >= 0.40` (Step 9 sweep).
+- **Per-prompt hook (v0.9.7.1):** combined `0.6*vec + 0.4*lex >= 0.50`
+  (`min_combined`). The OR gate fired on most casual prompts live (vec
+  0.30 admits nearest neighbors in a single-domain corpus; lex alone
+  admits vec=0 token noise) — silence beats confident noise. Prod sweep:
+  known bench 11/12 kept, novel 0/5, should-be-silent ambient 0/10.
+- Gated recall excludes auto-capture episodes (`Session ses_… user
+  asked:` / compaction summaries), which verbatim self-match; ungated
+  recall still finds them.
+- Query cleanup lives in the SDK: segment-max embedding (per
+  sentence/clause vectors, per-hit max vec_sim, head/tail windows for
+  long single sentences), content-first FTS tokens, and — in this
+  plugin — previous-prompt context prepended for fragmentary follow-ups
+  ("explain this", "do it"). No special user syntax (arrows etc.) is
+  needed or used.
+- Injected lines carry `(vec=… lex=…)`; the trace logs `silent` outcomes
+  as well as `injected` (with per-hit vec/lex/combined), so gate quality
+  is tunable from live prompts.
+- CLI fallback embeds off (vec=0), so it can never pass the combined
+  prompt gate: cold-start prompts inject nothing rather than lex-only
+  noise. The warm MCP child is the norm within seconds.
+
 ## Namespaces
 
 The namespace is derived from the working directory (`/home/llm` → `default`,
@@ -65,7 +93,8 @@ Briefing, recall, writes, and auto-capture all use it.
 Every hook appends one JSON line to the trace file:
 
 ```json
-{"t":1792949070314,"hook":"prompt","outcome":"injected","chars":3639,"ms":1792,"src":"cli"}
+{"t":1792949070314,"hook":"prompt","outcome":"injected","chars":3639,"ms":1792,"src":"mcp","frag":false,"gate":[{"store":"fact","vec":0.63,"lex":0.43,"comb":0.55}]}
+{"t":1792949071000,"hook":"prompt","outcome":"silent","src":"mcp","frag":false,"chars":42}
 {"t":1792948838142,"hook":"mcp","outcome":"ready","tools":15}
 ```
 
