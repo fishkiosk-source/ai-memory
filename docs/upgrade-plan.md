@@ -343,6 +343,44 @@ understands "my X is Y", while session text says "Sam prefers...",
   gate section updated); main pushed, tagged `v0.9.7.1` at `806124f`,
   GitHub release published last, CI run 50393071974 green.
 
+### Postscript — v0.9.8 long-text embedding fix (2026-12-23)
+
+- Trigger: doctor `long_values` was down to 9 on prod (from 38 at
+  v0.9.7), all dense multi-topic facts. Measured before touching them:
+  every one exceeds MiniLM's 256-wordpiece encode cap (265–451
+  wordpieces at 848–1263 chars), so each stored vector silently dropped
+  its tail — vec recall could not see tail content (FTS could). Same
+  truncation on 83/302 episodes (>800 chars, max 2719).
+- Fix: `STEmbedder.embed` sentence-packs texts over `CHUNK_CHARS`
+  (512) into ≤512-char chunks (word-packing fallback for unpunctuated
+  text), batch-encodes, mean-pools + renormalizes. One vector per row
+  (a multi-vector scheme would break supersede/doctor/maintenance
+  invariants in ≥6 files); short-text vectors byte-identical to before.
+  Hash/Ollama embedders untouched (no truncation there).
+- Repair path: `vecfill.reembed_long_vecs` + SDK
+  `Memory.reembed_long_vecs()` + CLI `reembed-long-vecs` + MCP
+  `memory_reembed_long_vecs`. Prod (backup
+  `memory.db.20261223-133900-650850.bak` first): 165 episodes +
+  70 facts + 1 procedure refreshed, 0 failed.
+- Load-bearing companion bug, caught by verification (before/after
+  tail sims identical on a prod copy): `db.vec_insert` used
+  `INSERT OR REPLACE`, which vec0 rejects on existing ids (UNIQUE
+  constraint on the PK) — swallowed by the bare except, so every
+  same-id re-insert silently no-opped (fact reinforce vec refresh,
+  procedure merge update, and the new reembed). Now delete-then-insert.
+  Regression test asserts a poisoned slot actually gets replaced.
+- Measured on prod copy (ST): tail-probe cosine up on all 9 long facts
+  (agent-vis 0.247→0.662, needle-verified 0.604→0.761, …);
+  `bench_prod` top-1 10/12 unchanged, recall@3 12/12, MRR
+  0.875→0.903, dup_pairs_top5=0, novel mean 0.375→0.384. Hash suite
+  112 passed. Doctor `long_values` wording updated: chunk-pooled
+  multi-topic advisory (consider splitting), no longer "embeds weakly".
+  The 9 facts were deliberately NOT split/truncated — content is dense
+  and valuable; chunk-pooling keeps it fully retrievable.
+- Release: version bumped to 0.9.8 before tagging (uv sync); MCP
+  reloaded live and the new tool verified in-session; main pushed,
+  tagged `v0.9.8`, GitHub release published last.
+
 ## Deferred (decided, not now)
 
 - T1.4 staleness weighting in ranking — after Steps 3+4 give real data.

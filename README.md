@@ -287,6 +287,22 @@ suite run locally.
 
 ## Changelog
 
+- **v0.9.8** *(released 2026-12-23)* — long-text embedding fix +
+  `vec_insert` replace fix. all-MiniLM-L6-v2 truncates at 256 wordpieces
+  (~850 chars): measured all 9 active prod facts over doctor's 800-char
+  flag truncated (265–451 wordpieces), their tails lost to vec recall
+  (FTS intact), and 83/302 episodes likewise. `STEmbedder` now
+  sentence-packs texts over 512 chars into ≤512-char chunks, batch-encodes
+  and mean-pools (one vector per row; short-text vectors unchanged), so
+  `doctor` `long_values` is now an advisory multi-topic/split signal rather
+  than an embedding defect. New `memory_reembed_long_vecs` (SDK/CLI/MCP)
+  recomputes truncated slots; prod reembedded 165 episodes + 70 facts +
+  1 procedure — tail-probe sims rose on all 9 long facts (e.g. 0.247→0.662),
+  `bench_prod` top-1 10/12 unchanged, MRR 0.875→0.903, dup pairs 0.
+  Load-bearing companion fix: `vec_insert`'s `INSERT OR REPLACE` silently
+  failed on existing vec0 ids (UNIQUE constraint, swallowed), so same-id
+  vector refreshes (reinforce, procedure merge) never landed — now
+  delete-then-insert. Commit `7c8c0e2`.
 - **v0.9.7.1** *(released 2026-12-18)* — ambient injection tuning (patch).
   Live webui inspection showed the v0.9.7 OR gate (`vec_sim >= 0.30` OR
   `lex >= 0.40`) injecting on most casual prompts — vec 0.30 admits

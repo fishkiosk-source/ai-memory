@@ -1,4 +1,4 @@
-# ai-memory plan of record — 2026-12-18 (rev 8, after v0.9.7.1)
+# ai-memory plan of record — 2026-12-23 (rev 9, after v0.9.8)
 
 Working plan for the agreed priorities. Rev 1 covered Track 1 (fact
 conflict/staleness) and Track 2 (procedure farming); both shipped in v0.9 /
@@ -25,7 +25,14 @@ webui inspection — combined relevance gate for the prompt hook (briefing
 keeps the OR gate), auto-capture exclusion from gated recall,
 segment-max embedding, content-first query tokens, fragment context,
 and gate-decision tracing. Measured numbers in the upgrade plan
-postscript.
+postscript. Rev 9 records v0.9.8 (2026-12-23): long-text embedding fix —
+the ST embedder chunk-mean-pools texts over 512 chars instead of silently
+truncating at MiniLM's 256-wordpiece cap (all 9 prod facts over doctor's
+800-char flag were truncated; 83/302 episodes likewise), a
+`memory_reembed_long_vecs` repair path, and a load-bearing `vec_insert`
+fix (vec0 rejects `INSERT OR REPLACE` on existing ids, so same-id vector
+refreshes had silently never landed). Prod reembedded 165 episodes +
+70 facts + 1 procedure; details in the upgrade-plan postscript.
 
 ## Ground truth verified (supersedes earlier session claims)
 

@@ -1,9 +1,9 @@
 ---
 name: AI Memory
-description: Persistent cross-session memory via ai-memory MCP (19 tools: store/recall/recent/temporal, forget/restore, supersede, doctor audits, assessments, export/import). Load at session start, whenever the user says remember/recall/forget, asks about preferences/project history/prior decisions, or before coding in a project dir.
+description: Persistent cross-session memory via ai-memory MCP (20 tools: store/recall/recent/temporal, forget/restore, supersede, doctor audits, assessments, export/import). Load at session start, whenever the user says remember/recall/forget, asks about preferences/project history/prior decisions, or before coding in a project dir.
 ---
 
-# AI Memory — how to use it (rewritten 2026-12-17 against live v0.9.4; gate section updated 2026-12-18 for v0.9.7.1)
+# AI Memory — how to use it (rewritten 2026-12-17 against live v0.9.4; gate section updated 2026-12-18 for v0.9.7.1; tool list updated 2026-12-23 for v0.9.8)
 
 Tools (prefix `ai-memory_`):
 - Core: `memory_store`, `memory_recall`, `memory_recent` (last N working notes),
@@ -11,7 +11,8 @@ Tools (prefix `ai-memory_`):
   `memory_stats`, `memory_explain_fact` (a fact's source episodes + neighbor versions)
 - Lifecycle: `memory_forget` (soft-delete, 30d grace), `memory_restore`,
   `memory_supersede(old_ref_id, new_ref_id)`, `memory_doctor_facts`,
-  `memory_doctor_evidence`, `memory_backfill_vecs`, `memory_maintenance`, `memory_vacuum`
+  `memory_doctor_evidence`, `memory_backfill_vecs`, `memory_reembed_long_vecs`,
+  `memory_maintenance`, `memory_vacuum`
 - Links: `memory_assess`, `memory_list_assessments` (typed-link verdicts; competing
   evaluators coexist, confidence ≠ weight)
 - Portability: `memory_export(path)`, `memory_import(path)` (vectors recomputed on import)
@@ -118,6 +119,9 @@ commit hashes, dates — self-contained text a stranger session can use cold.
   deletes old low-importance rows — deliberate acts only.
 - After any `AI_MEMORY_EMBED=off` writes, vectors backfill via the worker;
   `memory_backfill_vecs` forces it now.
+- Long texts (>512 chars) are chunk-mean-pooled by the ST embedder (v0.9.8) —
+  no truncation loss. `memory_reembed_long_vecs` repairs any pre-v0.9.8
+  truncated slots; doctor `long_values` is now an advisory split signal.
 - Working in the ai-memory repo: quick checks = system `python3` +
   `PYTHONPATH=src` (never `uv add` for one-offs — it relocks the project);
   full suite = `AI_MEMORY_EMBED=st uv run pytest -q`.

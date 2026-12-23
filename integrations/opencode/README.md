@@ -22,7 +22,10 @@ Two paths, in order of preference:
 2. **Fallback** — if the child is dead or still warming, hooks shell out to the
    `ai-memory` CLI with `AI_MEMORY_EMBED=off` (FTS + importance only, text-only
    writes that the consolidation worker backfills later). A broken child
-   degrades recall quality; it never breaks prompts.
+   degrades recall quality; it never breaks prompts. Long texts (>512 chars)
+   are chunk-mean-pooled by the ST embedder (v0.9.8) so their tails stay in
+   the vector instead of hitting MiniLM's 256-wordpiece truncation;
+   `memory_reembed_long_vecs` repairs pre-v0.9.8 slots.
 
 Do not run this path with `AI_MEMORY_EMBED=hash`: hash vectors are not
 comparable with the `st` vectors in the index (cosine ~0) and silently poison
