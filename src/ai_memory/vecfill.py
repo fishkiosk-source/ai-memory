@@ -12,6 +12,7 @@ import sqlite3
 from typing import Callable
 
 from .db import vec_delete, vec_insert
+from .embeddings import CHUNK_CHARS
 
 VecFn = Callable[[str], "list[float] | None"]
 
@@ -102,6 +103,53 @@ def backfill_vecs(con: sqlite3.Connection, vec_fn: VecFn) -> dict:
             except Exception:
                 failed += 1
         out[base] = {"missing": len(missing), "filled": done, "failed": failed}
+    try:
+        con.commit()
+    except Exception:
+        pass
+    return out
+
+
+def reembed_long_vecs(
+    con: sqlite3.Connection, vec_fn: VecFn, min_chars: int = CHUNK_CHARS
+) -> dict:
+    """Recompute vectors for rows whose embed text exceeds ``min_chars``.
+
+    Vectors written before chunk-mean-pooling (embeddings.CHUNK_CHARS)
+    were truncated to the embedder's first ~256 wordpieces, so long
+    episodes/facts lost their tails in vec recall (FTS was unaffected).
+    Re-embedding with the current embedder replaces those slots in place
+    (vec_insert delete-then-insert); superseded facts are skipped, as in backfill.
+    Returns per-table counts.
+    """
+    out: dict = {}
+    for base, vec_tbl, text_fn in JOBS:
+        is_fact = base == "facts"
+        checked = refreshed = failed = 0
+        try:
+            rows = con.execute(f"SELECT * FROM {base}").fetchall()
+        except Exception:
+            rows = []
+        for row in rows:
+            if is_fact and (row["status"] or "active") != "active":
+                continue
+            text = text_fn(row)
+            if len(text or "") <= min_chars:
+                continue
+            checked += 1
+            try:
+                vec = vec_fn(text)
+            except Exception:
+                vec = None
+            if vec is None:
+                failed += 1
+                continue
+            try:
+                vec_insert(con, vec_tbl, row["id"], vec)
+                refreshed += 1
+            except Exception:
+                failed += 1
+        out[base] = {"checked": checked, "refreshed": refreshed, "failed": failed}
     try:
         con.commit()
     except Exception:

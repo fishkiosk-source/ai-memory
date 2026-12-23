@@ -174,8 +174,11 @@ def vec_insert(
     try:
         from sqlite_vec import serialize_float32  # type: ignore
 
+        # vec0 rejects INSERT OR REPLACE on an existing id (UNIQUE constraint
+        # on the PK, verified) — delete first so re-inserts actually replace.
+        con.execute(f"DELETE FROM {table} WHERE id=?", (ref_id,))
         con.execute(
-            f"INSERT OR REPLACE INTO {table}(id, embedding) VALUES(?, ?)",
+            f"INSERT INTO {table}(id, embedding) VALUES(?, ?)",
             (ref_id, serialize_float32(vec)),
         )
     except Exception:

@@ -121,6 +121,11 @@ try:
         return mem.backfill_vecs()
 
     @mcp.tool()
+    def memory_reembed_long_vecs() -> dict:
+        """Recompute truncated vectors for long rows. Returns per-table counts."""
+        return mem.reembed_long_vecs()
+
+    @mcp.tool()
     def memory_doctor_facts(
         namespace: str | None = None, sim_threshold: float = 0.85
     ) -> dict:

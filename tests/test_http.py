@@ -85,6 +85,7 @@ def test_http_tools_and_roundtrip(server):
                 "memory_stats",
                 "memory_maintenance",
                 "memory_backfill_vecs",
+                "memory_reembed_long_vecs",
                 "memory_doctor_facts",
                 "memory_doctor_evidence",
                 "memory_explain_fact",

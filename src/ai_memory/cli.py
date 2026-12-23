@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", "--limit", type=int, default=25)
 
     sub.add_parser("backfill-vecs", help="recompute missing vec rows")
+    sub.add_parser("reembed-long-vecs", help="recompute truncated long-row vectors")
 
     args = ap.parse_args(argv)
     m = Memory(db_path=args.db, embed_provider=args.embed)
@@ -260,6 +261,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.cmd == "backfill-vecs":
         print(m.backfill_vecs())
+    elif args.cmd == "reembed-long-vecs":
+        print(m.reembed_long_vecs())
     return 0
 
 

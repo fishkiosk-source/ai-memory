@@ -24,6 +24,69 @@ def test_backfill_vecs(tmp_path):
     assert out2["episodes"]["missing"] == 0, out2
 
 
+def test_reembed_long_vecs_replaces_stale_slots_only():
+    from ai_memory import vecfill
+    from ai_memory.db import vec_insert
+    from ai_memory.embeddings import HashEmbedder
+
+    m = Memory(db_path=":memory:", embed_provider="hash")
+    emb = HashEmbedder(384)
+    long_ep = m.store("long episode " + "filler words here. " * 60)  # >512 chars
+    short_ep = m.store("short episode")
+    long_fact = m.store(
+        "long fact " + "filler words here. " * 60,
+        kind="fact",
+        entity="user",
+        key="long_k",
+    )
+    short_fact = m.store("short fact", kind="fact", entity="user", key="short_k")
+    # poison the long slots with a sentinel; short slots keep their real vecs.
+    # (vec_insert must REPLACE an existing vec0 row — delete-then-insert;
+    # INSERT OR REPLACE raises UNIQUE on vec0 and the slot would never move.)
+    sentinel = [0.1] * 384
+    vec_insert(m.con, "vec_episodes", long_ep, sentinel)
+    vec_insert(m.con, "vec_facts", long_fact, sentinel)
+    m.con.commit()
+
+    import array as _arr
+
+    def _raw(tbl, rid):
+        return list(
+            _arr.array(
+                "f",
+                m.con.execute(f"SELECT embedding FROM {tbl} WHERE id=?", (rid,)).fetchone()[0],
+            )
+        )
+
+    assert abs(_raw("vec_episodes", long_ep)[0] - 0.1) < 1e-6  # sentinel landed
+    vec2 = [0.0] * 384
+    vec2[0] = 1.0
+    vec_insert(m.con, "vec_episodes", long_ep, vec2)  # second insert replaces
+    m.con.commit()
+    assert _raw("vec_episodes", long_ep)[0] == 1.0
+    vec_insert(m.con, "vec_episodes", long_ep, sentinel)  # restore poison
+    m.con.commit()
+    assert abs(_raw("vec_episodes", long_ep)[0] - 0.1) < 1e-6
+
+    out = vecfill.reembed_long_vecs(m.con, emb.embed)
+    assert out["episodes"] == {"checked": 1, "refreshed": 1, "failed": 0}, out
+    assert out["facts"] == {"checked": 1, "refreshed": 1, "failed": 0}, out
+
+    def stored_vec(tbl, rid):
+        raw = m.con.execute(f"SELECT embedding FROM {tbl} WHERE id=?", (rid,)).fetchone()[0]
+        import array
+
+        return list(array.array("f", raw))
+
+    def cos(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    ep_text = m.con.execute("SELECT text FROM episodes WHERE id=?", (long_ep,)).fetchone()[0]
+    assert cos(stored_vec("vec_episodes", long_ep), emb.embed(ep_text)) > 0.99
+    # short rows were not checked/refreshed: their slot still holds the hash vec
+    assert cos(stored_vec("vec_episodes", short_ep), emb.embed("short episode")) > 0.99
+
+
 def test_worker_wires_embed_fn():
     # worker.run() must pass a working embed_fn into run_once (the cron bug:
     # facts/procedures created without vecs). Simulate by calling run_once

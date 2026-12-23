@@ -458,6 +458,14 @@ class Memory:
         with self._lock:
             return backfill_vecs(self.con, self._vec)
 
+    def reembed_long_vecs(self) -> dict:
+        """Recompute vectors for long rows (pre-chunk-pooling slots were
+        truncated at the embedder's token cap). Returns per-table counts."""
+        from .vecfill import reembed_long_vecs
+
+        with self._lock:
+            return reembed_long_vecs(self.con, self._vec)
+
     def stats(self) -> dict:
         with self._lock:
             q = lambda s: self.con.execute(s).fetchone()[0]

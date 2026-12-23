@@ -13,7 +13,9 @@ from .embeddings import cosine
 from .store import clean_fact_value, normalize_fact_key
 
 
-LONG_VALUE_CHARS = 800  # beyond this a fact value embeds weakly (journal-in-fact-store)
+LONG_VALUE_CHARS = 800  # beyond this a fact is a multi-topic bundle: the ST
+# embedder chunk-pools it (no truncation since CHUNK_CHARS), but a split fact
+# would embed sharper per topic — review signal, not a defect
 SUSPECT_KEY_MAX = 40  # key length above which it is likely a truncated slug
 SUSPECT_KEY_UNDERSCORES = 4  # underscore runs this high usually mean a sentence slug
 
@@ -75,8 +77,8 @@ def fact_audit(
         for rec in active
         if normalize_fact_key(rec["entity"], rec["key"]) != rec["key"]
     ]
-    # Hygiene flags (read-only): very long values embed weakly and are
-    # usually journal entries stored as facts; slug-like keys are
+    # Hygiene flags (read-only): very long values are usually journal
+    # entries stored as facts; slug-like keys are
     # truncated-sentence accidents from extraction, not chosen keys.
     long_values = sorted(
         (
@@ -215,7 +217,7 @@ def audit_report(a: dict) -> str:
         shown = ", ".join(f"{v['id']}({v['chars']})" for v in long_values[:10])
         lines.append(
             f"  long_values: {len(long_values)} >{LONG_VALUE_CHARS} chars "
-            f"(embeds weakly): {shown}"
+            f"(chunk-pooled; consider splitting): {shown}"
             f"{', …' if len(long_values) > 10 else ''}"
         )
     suspect_keys = a.get("suspect_keys", [])
