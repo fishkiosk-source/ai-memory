@@ -123,6 +123,30 @@ def test_procedures_v083():
     assert "uv add locks the project" in trig, out
 
 
+def test_fact_keys_short_word_boundary():
+    """v0.9.9: mined fact keys are <=4 whole words / <=40 chars, never
+    mid-word cuts or punctuation-merged tokens (prod had 42 such slugs)."""
+    from ai_memory.consolidator import _fact_key, extract
+
+    assert _fact_key("cross-key similarity no longer auto-supersedes; keep both") == (
+        "cross_key_similarity_no"
+    )
+    assert _fact_key("/recall/forget/stats/consolidate session commands") == (
+        "recall_forget_stats_consolidate"
+    )
+    assert _fact_key("Stage 1 scarcity-selection experiment done (12 runs)") == (
+        "stage_1_scarcity_selection"
+    )
+    long_word = _fact_key("supercalifragilisticexpialidociouslongwordindeed yes")
+    assert len(long_word) <= 40 and " " not in long_word
+    assert _fact_key("") == "note"
+
+    out = extract("Decision: cross-key similarity no longer auto-supersedes anything")
+    keys = [k for _, k, _, _ in out["facts"]]
+    assert keys == ["cross_key_similarity_no"], out
+    assert all(len(k) <= 40 and k.count("_") < 4 for k in keys), out
+
+
 def test_reprocess_backfills():
     m = Memory(db_path=tempfile.mktemp(suffix=".db"), embed_provider="hash")
     m.store("Fixed flaky relay auth via parsing base URL from pair output")

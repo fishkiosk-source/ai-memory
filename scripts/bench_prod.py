@@ -56,12 +56,28 @@ CASES = [
 # Held-out queries with NO answer in the corpus (T4.6 calibration):
 # recall always returns k hits, so the question is whether score /
 # vec_sim / lex separate "known" from "confident noise".
+# Expanded 5 -> 16 on 2026-12-23 (v0.9.9 key-hygiene session): the extra
+# 11 include Sam-mention hard cases. Gated sweep at min_combined=0.50 on
+# prod that day: novel 0/16 fires (max top combined 0.342), ambient
+# casual prompts 0/10 (max 0.350), known bench 10/12 fires (min firing
+# 0.503) — the 0.50 gate sits in a wide empty band, deliberately unmoved.
 NOVEL_CASES = [
     "what is Sam's favorite cryptocurrency wallet seed phrase",
     "quantum chromodynamics lattice gauge coupling constant measured value",
     "hotel booking confirmation code for the Berlin trip in March",
     "turbo encabulator specifications and flux capacitor calibration torque",
     "how many exoplanets orbit Kepler-186f precisely",
+    "Sam's blood pressure medication dosage instructions",
+    "where did Sam leave his car keys today",
+    "how do I bake sourdough bread at high altitude",
+    "best fertilizer for tomato plants in clay soil",
+    "symphony orchestra tuning oboe reed maintenance tips",
+    "penalty kick technique for left footed strikers",
+    "mortgage amortization schedule interest calculation formula",
+    "toddler toilet training readiness signs at eighteen months",
+    "Sam's opinion on quantum gravity string theory debates",
+    "legal tender clause in commercial lease agreements",
+    "how many moons does Neptune have and their names",
 ]
 
 DUP_SIM = 0.5  # same threshold as recall cross-store dedupe

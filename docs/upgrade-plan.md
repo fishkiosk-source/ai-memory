@@ -381,6 +381,30 @@ understands "my X is Y", while session text says "Sam prefers...",
   reloaded live and the new tool verified in-session; main pushed,
   tagged `v0.9.8`, GitHub release published last.
 
+### Postscript — key hygiene + novel-query sweep (2026-12-23, unreleased)
+
+- Suspect keys root-caused in `consolidator._slug`: punctuation stripped
+  with `""` (merged tokens: `scarcity-selection`→`scarcityselection`,
+  `/recall/forget`→one token), 6 words joined, then `[:40]` hard cut
+  mid-word. Fix: `_fact_key()` — punctuation separates words, ≤4 whole
+  words, ≤40 chars, never mid-word (ATTR/REMEMBER/DECIDED/FIX branches);
+  `_slug` separator fixed for trigger fallbacks.
+- Prod data: 43 slug keys renamed to short chosen keys (42 default ns
+  + 1 opencode ns) via store-identical-value + supersede (values
+  byte-identical, confidence/importance/sources preserved, old rows in
+  supersede history). Doctor suspect_keys: 42→0 (default). Backup
+  `memory.db.20261223-135933-916171.bak`. `bench_prod` identical
+  before/after (top-1 10/12, MRR 0.903).
+- Novel-query sweep (expanded set, ST, prod): 16 novel queries (incl.
+  Sam-mention hard cases) at the prompt-hook gate `min_combined=0.50`:
+  0/16 fire, max top combined 0.342. Ambient casual prompts: 0/10 fire
+  at gates 0.50/0.45/0.40, max 0.350. Known bench: 10/12 fire, min
+  firing 0.503; known misses are the documented fuzzy paraphrase
+  (0.42) and a short fragment (0.484). Decision: gate stays at 0.50 —
+  it sits in a wide empty band (negatives ≤0.35); lowering it to catch
+  the 0.484 fragment would be tuning on 38 hand-made prompts.
+  `scripts/bench_prod.py` NOVEL_CASES expanded 5→16 as regression guard.
+
 ## Deferred (decided, not now)
 
 - T1.4 staleness weighting in ranking — after Steps 3+4 give real data.

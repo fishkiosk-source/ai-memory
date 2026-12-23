@@ -75,8 +75,28 @@ IMPERATIVE_SEQ_RE = re.compile(
 
 
 def _slug(text: str, n: int = 6) -> str:
-    words = re.sub(r"[^a-z0-9 ]", "", text.lower()).split()
+    # Punctuation separates words (never merges them): the old ""-sub turned
+    # "scarcity-selection" into "scarcityselection" and "/recall/forget"
+    # into one 27-char token.
+    words = re.sub(r"[^a-z0-9]+", " ", text.lower()).split()
     return "_".join(words[:n]) or "note"
+
+
+def _fact_key(text: str, max_words: int = 4, max_chars: int = 40) -> str:
+    """Short chosen-style fact key: <=max_words whole words, <=max_chars,
+    never cut mid-word (the old ``_slug(...)[:40]`` produced 40-char
+    truncated-sentence keys like ``crosskey_similarity_no_longer_autosupers``
+    — 42 of them on prod, all flagged by doctor suspect_keys)."""
+    words = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split()
+    key = ""
+    for word in words[:max_words]:
+        cand = f"{key}_{word}" if key else word
+        if len(cand) > max_chars:
+            break
+        key = cand
+    if not key and words:
+        key = words[0][:max_chars]
+    return key or "note"
 
 
 def _trigger_before(text: str, pos: int, fallback: str = "") -> str:
@@ -199,21 +219,21 @@ def extract(text: str) -> dict:
         facts.append(
             (
                 "user",
-                m.group(1).strip().lower().replace(" ", "_")[:40],
+                _fact_key(m.group(1).strip()),
                 m.group(2).strip()[:280],
                 0.85,
             )
         )
     elif (m := REMEMBER_RE.search(t)) and len(m.group(1).strip()) > 2:
-        facts.append(("user", _slug(m.group(1))[:40], m.group(1).strip()[:280], 0.7))
+        facts.append(("user", _fact_key(m.group(1)), m.group(1).strip()[:280], 0.7))
 
     if (m := DECIDED_RE.search(t)) and len(m.group(1).strip()) > 2:
         facts.append(
-            ("decisions", _slug(m.group(1))[:40], m.group(1).strip()[:280], 0.75)
+            ("decisions", _fact_key(m.group(1)), m.group(1).strip()[:280], 0.75)
         )
 
     if FIX_RE.search(t):
-        facts.append(("learnings", _slug(t)[:40], t[:280], 0.65))
+        facts.append(("learnings", _fact_key(t), t[:280], 0.65))
 
     if m := PROC_EXPLICIT_RE.search(t):
         trig, steps = m.group(1).strip()[:120], m.group(2).strip()[:800]
